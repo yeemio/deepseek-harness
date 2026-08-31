@@ -692,8 +692,8 @@ inspect( sessionId: SessionId, signal?: AbortSignal, ): Promise<{ meta: SessionH
 /**
  * Admit one prompt after explicitly resuming its Session.
  * @param request - Session identity, prompt content, source metadata, and delivery mode.
- * @param signal - caller cancellation before prompt admission begins.
- * @returns acknowledgement that the Agent accepted the prompt.
+ * @param signal - caller cancellation spanning asynchronous prompt admission.
+ * @returns exact identities accepted into the Agent inbox.
  */
 @Remote('prompt') prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>
 
@@ -1080,4 +1080,24 @@ Awaited parallel durability checkpoint: every listener runs and the caller await
 Types: [Scoped](scope.md)
 
 Source: [`packages/core/session/src/index.ts`](../../packages/core/session/src/index.ts)
+
+<a id="sessionprompt-pre-delegate--waterfall"></a>
+
+#### `session/prompt-pre-delegate` — waterfall
+
+Await policy after exact message creation and before Agent inbox delegation.
+
+```ts cordis-catalog
+/**
+ * Await policy after exact message creation and before Agent inbox delegation.
+ * @param payload - target Agent and Session, complete request, exact frozen message, and admission signal.
+ * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+ * @mode waterfall
+ */
+'session/prompt-pre-delegate'( this: Scoped<Agent>, payload: SessionPromptPreDelegate, next: () => Promise<void>, ): Promise<void>
+```
+
+Types: [Agent](core.md) · [Scoped](scope.md)
+
+Source: [`packages/api/session-controller/src/index.ts`](../../packages/api/session-controller/src/index.ts)
 <!-- END GENERATED cordis-surface -->

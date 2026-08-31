@@ -158,6 +158,128 @@ function currentSelection(ctx: Context, sessionId: SessionId) {
 }
 
 describe('Web session model selection', () => {
+  it('awaits the exact frozen prompt before delegation and returns its identities', async () => {
+    const { ctx, agent, sessionId } = await harness()
+    const followup = vi.fn()
+    const steer = vi.fn()
+    const inject = vi.fn()
+    Object.assign(agent, { followup, steer, inject })
+    const remote = createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    const controller = new AbortController()
+    const request: SessionPromptRequest = {
+      requestId: 'prompt-witness-1' as SessionRequestId,
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'admit exactly this' }],
+    }
+    let witnessed: {
+      readonly agent: Agent
+      readonly session: Agent['session']
+      readonly request: SessionPromptRequest
+      readonly message: UserMessage
+      readonly signal: AbortSignal
+    } | undefined
+    ctx.on('session/prompt-pre-delegate', async (payload, next) => {
+      witnessed = payload
+      expect(followup).not.toHaveBeenCalled()
+      await next()
+    })
+
+    const value = expectValue(await remote.prompt(request, controller.signal))
+
+    expect(witnessed?.agent === agent).toBe(true)
+    expect(witnessed?.session === agent.session).toBe(true)
+    expect(witnessed?.request === request).toBe(true)
+    expect(witnessed?.signal === controller.signal).toBe(true)
+    expect(Object.isFrozen(witnessed?.message)).toBe(true)
+    expect(witnessed?.message.source).toEqual({ kind: 'user', rpcId: request.requestId })
+    expect(witnessed?.message.content).toEqual(request.content)
+    expect(value).toEqual({
+      accepted: true,
+      requestId: request.requestId,
+      messageId: witnessed?.message.id,
+    })
+    expect(followup).toHaveBeenCalledWith(witnessed?.message)
+    expect(steer).not.toHaveBeenCalled()
+    expect(inject).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
+
+  it.each([
+    ['queue', 'followup'],
+    ['steer', 'steer'],
+    ['inject', 'inject'],
+  ] as const)('maps %s delivery only to Agent.%s', async (mode, selected) => {
+    const { ctx, agent, sessionId } = await harness()
+    const followup = vi.fn()
+    const steer = vi.fn()
+    const inject = vi.fn()
+    Object.assign(agent, { followup, steer, inject })
+    const remote = createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+
+    const value = expectValue(await remote.prompt({
+      requestId: `prompt-${mode}` as SessionRequestId,
+      sessionId,
+      mode,
+      content: [{ type: 'text', text: mode }],
+    }))
+
+    expect(value).toMatchObject({ accepted: true, requestId: `prompt-${mode}` })
+    expect(typeof value.messageId).toBe('string')
+    expect({ followup, steer, inject }[selected]).toHaveBeenCalledOnce()
+    for (const [name, method] of Object.entries({ followup, steer, inject })) {
+      if (name !== selected) expect(method).not.toHaveBeenCalled()
+    }
+    await ctx.fiber.dispose()
+  })
+
+  it.each(['reject', 'abort'] as const)(
+    '%s before delegation leaves the Agent inbox, Session log, turn, and provider untouched',
+    async (outcome) => {
+      const { ctx, agent, sessionId } = await harness()
+      const followup = vi.fn()
+      const steer = vi.fn()
+      const inject = vi.fn()
+      Object.assign(agent, { followup, steer, inject })
+      const remote = createSessionTestRemote(ctx, {
+        defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+        cwd: '/tmp',
+      })
+      const controller = new AbortController()
+      const eventCount = agent.session.events.length
+      ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
+        if (outcome === 'reject') throw new Error('business admission refused')
+        controller.abort(new Error('caller cancelled admission'))
+        await next()
+      })
+
+      const result = await remote.prompt({
+        requestId: `prompt-${outcome}` as SessionRequestId,
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: outcome }],
+      }, controller.signal)
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: outcome === 'abort' ? 'gateway/cancelled' : 'session/agent-busy' },
+      })
+      expect(followup).not.toHaveBeenCalled()
+      expect(steer).not.toHaveBeenCalled()
+      expect(inject).not.toHaveBeenCalled()
+      expect(agent.inbox.nextTurn).toEqual([])
+      expect(agent.inbox.nextStep).toEqual([])
+      expect(agent.session.events).toHaveLength(eventCount)
+      await ctx.fiber.dispose()
+    },
+  )
+
   it('validates an ordered image batch before persisting any member', async () => {
     const { ctx, agent, sessionId } = await harness()
     const validateImage = vi.fn((_input: { data: Uint8Array }) => Promise.resolve())
@@ -346,7 +468,6 @@ describe('Web session model selection', () => {
     }))
     ctx.llm.registerAdapter(['string-failure'], new class extends CatalogAdapter {
       override listModels(): Promise<readonly LlmModelInfo[]> {
-        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- non-Error provider normalization is the scenario.
         return Promise.reject('string catalog failure')
       }
     }('String Failure', []))
@@ -605,7 +726,6 @@ describe('Web session model selection', () => {
     }('Image Capable', []))
     ctx.llm.registerAdapter(['string-error'], new class extends CatalogAdapter {
       override resolveModel(): Promise<LlmResolvedModelInfo> {
-        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- non-Error provider normalization is the scenario.
         return Promise.reject('string selection failure')
       }
     }('String Error', []))

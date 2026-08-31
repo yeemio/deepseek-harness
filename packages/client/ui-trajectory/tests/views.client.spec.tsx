@@ -212,6 +212,7 @@ function standaloneProps(
     removeImage: () => {},
     pruneImages: () => {},
     submit: () => {},
+    inject: () => {},
   }
   return {
     sessionId: SID,
@@ -333,6 +334,7 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
     removeImage: vi.fn(),
     pruneImages: vi.fn(),
     submit: vi.fn(),
+    inject: vi.fn(),
   }
   const standardProps = {
     sessionId: SID,

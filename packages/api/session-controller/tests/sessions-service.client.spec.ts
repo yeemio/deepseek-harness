@@ -8,11 +8,11 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import type { MessageId, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { ClientSessions, SessionCreateError } from '../src/client/sessions/service.ts'
 import { scopeOf } from '../src/client/scope.ts'
-import type { SessionFollowFrame } from '../src/types.ts'
+import type { SessionFollowFrame, SessionRequestId } from '../src/types.ts'
 import {
   FakeApiClient,
   deferred,
@@ -759,12 +759,21 @@ describe('blank mirror', () => {
     const session = b.svc.binding(sid('s1'))!.session
     expect(session.getSnapshot().blank).toBe(true)
     const gate = deferred<Awaited<ReturnType<FakeApiClient['onPrompt']>>>()
-    b.api.onPrompt = () => gate.promise
+    let requestId: SessionRequestId | undefined
+    b.api.onPrompt = (payload) => {
+      requestId = payload.requestId
+      return gate.promise
+    }
     const send = session.prompt([{ type: 'text', text: 'hi' }], 'queue')
     // In flight: still blank (the flip point is the success response, which
     // proves the user message reached the host log).
     expect(session.getSnapshot().blank).toBe(true)
-    gate.resolve(ok({ accepted: true as const }))
+    expect(requestId).toBeDefined()
+    gate.resolve(ok({
+      accepted: true,
+      requestId: requestId!,
+      messageId: 'accepted-message' as MessageId,
+    }))
     await send
     expect(session.getSnapshot().blank).toBe(false)
     await Promise.resolve()

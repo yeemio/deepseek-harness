@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-31-causal-composer-prompt-admission.md
+2026-08-31-causal-composer-prompt-admission.md: d79c5721e82e4df0067ead7068c4b0882023bf45
+2026-08-31-causal-composer-prompt-admission.zh.md: 7abd208d7b834976df213f6985576984c1a37052

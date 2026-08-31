@@ -31,6 +31,8 @@ The Client adapter exposes `SessionEventStream`, a Gateway `RemoteJournalStream`
 
 The Session object also carries local submission echoes: `session.beginSubmission` inserts one into `SessionSnapshot.pendingSubmissions` synchronously, before the caller serializes and prompts, so a conversation UI can show the message on the submit click's own frame. The prompt's `requestId` is the correlation identity — the Host already echoes it as the durable user source's `rpcId`, and queue occurrences project it as `SessionQueuedItem.rpcId`. An echo retires one animation frame after its durable event or queue occurrence is observed (the delay keeps it renderable until the transcript node is), immediately when its identified prompt fails or is abandoned, and as failed on disposal; each retirement fires the registered `onRetire` callback exactly once. Echoes are Client memory only — reload and reconnect rebuild the conversation from durable events alone.
 
+Prompt admission carries one `AbortSignal` through image persistence and message construction. After Session Controller creates the exact frozen `UserMessage` and before it calls `Agent.followup()`, `Agent.steer()`, or `Agent.inject()`, it awaits the Agent-scoped `session/prompt-pre-delegate` waterfall with the complete request and message. Listener rejection or cancellation prevents every Agent delivery method. Successful admission returns the existing request identity and the accepted `MessageId`; Queue, Steer, and non-waking Inject map one-to-one to their Agent operations.
+
 -----
 
 <a id="configuration"></a>

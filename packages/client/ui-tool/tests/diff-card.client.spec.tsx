@@ -393,6 +393,7 @@ describe('DetailsPanel diff Output section', () => {
           removeImage: () => {},
           pruneImages: () => {},
           submit: () => {},
+          inject: () => {},
         }}
         useProjection={(() => undefined)}
         useStore={bindSnapshotSelector(chat)}

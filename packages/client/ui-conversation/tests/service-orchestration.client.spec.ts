@@ -14,7 +14,9 @@ import { zh } from '../src/client/locales.ts'
 
 async function bench() {
   const runtime = await SlotTestRuntime.create()
-  const prompt = vi.fn(() => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
+  const prompt = vi.fn((_content: unknown, _mode: string) => (
+    Promise.resolve({ ok: true as const, value: { accepted: true as const } })
+  ))
   const updateQueue = vi.fn(() => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
   const cancel = vi.fn(() => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
   const loadOlder = vi.fn(() => Promise.resolve())
@@ -47,6 +49,20 @@ describe('ConversationController', () => {
     expect(b.updateQueue).toHaveBeenCalledWith('item-1', { kind: 'remove' })
     expect(b.cancel).toHaveBeenCalledOnce()
     expect(b.loadOlder).toHaveBeenCalledOnce()
+    await b.runtime.dispose()
+  })
+
+  it('exposes explicit non-waking inject without changing the default submit action', async () => {
+    const b = await bench()
+    b.shell.actions.setDraft('context for the next request')
+    b.shell.actions.inject()
+    await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
+    expect(b.prompt.mock.calls[0]?.[1]).toBe('inject')
+
+    b.shell.actions.setDraft('ordinary message')
+    b.shell.actions.submit()
+    await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledTimes(2) })
+    expect(b.prompt.mock.calls[1]?.[1]).toBe('queue')
     await b.runtime.dispose()
   })
 
@@ -196,7 +212,7 @@ describe('sendSession submission echo', () => {
           { type: 'text', text: '带图' },
         ],
         'queue',
-        undefined,
+        expect.any(AbortSignal),
         'req-echo',
       )
       // The draft stays registered until the echo's observed retirement.
@@ -210,6 +226,64 @@ describe('sendSession submission echo', () => {
     }
     await b.runtime.dispose()
   })
+
+  it('awaits the public submission waterfall with the exact request and serialized content', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      const controller = new AbortController()
+      let witnessed: unknown
+      b.runtime.ctx.on('conversation/prompt-submit', async (payload, next) => {
+        witnessed = payload
+        expect(b.prompt).not.toHaveBeenCalled()
+        await next()
+      })
+
+      await expect(b.root.sendSession(session, 'causal input', [], 'steer', controller.signal))
+        .resolves.toEqual({ kind: 'success' })
+
+      expect(witnessed).toMatchObject({
+        session,
+        requestId: 'req-echo',
+        content: [{ type: 'text', text: 'causal input' }],
+        mode: 'steer',
+        signal: controller.signal,
+      })
+      expect(b.prompt).toHaveBeenCalledWith(
+        [{ type: 'text', text: 'causal input' }],
+        'steer',
+        controller.signal,
+        'req-echo',
+      )
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
+
+  it.each(['reject', 'abort'] as const)(
+    '%s in the submission waterfall abandons the echo before the prompt Remote',
+    async (outcome) => {
+      const b = await echoBench()
+      try {
+        const session = b.runtime.sessions.binding('s1')!.session
+        const controller = new AbortController()
+        b.runtime.ctx.on('conversation/prompt-submit', async (_payload, next) => {
+          if (outcome === 'reject') throw new Error('bound admission refused')
+          controller.abort(new Error('bound admission cancelled'))
+          await next()
+        })
+
+        await expect(b.root.sendSession(session, outcome, [], 'queue', controller.signal))
+          .rejects.toThrow(outcome === 'reject' ? 'bound admission refused' : 'bound admission cancelled')
+        expect(b.abandon).toHaveBeenCalledOnce()
+        expect(b.prompt).not.toHaveBeenCalled()
+      } finally {
+        b.restore()
+      }
+      await b.runtime.dispose()
+    },
+  )
 
   it('hands the preview URL to the image cache on observed retirement instead of revoking it', async () => {
     const b = await echoBench()
@@ -291,7 +365,9 @@ describe('sendSession submission echo', () => {
     try {
       const session = b.runtime.sessions.binding('s1')!.session
       await expect(b.root.sendSession(session, '纯文本', [], 'queue')).resolves.toEqual({ kind: 'success' })
-      expect(b.prompt).toHaveBeenCalledWith([{ type: 'text', text: '纯文本' }], 'queue', undefined, 'req-echo')
+      expect(b.prompt).toHaveBeenCalledWith(
+        [{ type: 'text', text: '纯文本' }], 'queue', expect.any(AbortSignal), 'req-echo',
+      )
     } finally {
       vi.unstubAllGlobals()
       b.restore()
@@ -307,7 +383,9 @@ describe('sendSession submission echo', () => {
       const sending = b.root.sendSession(session, '后台标签', [], 'queue')
       expect(b.prompt).not.toHaveBeenCalled()
       await expect(sending).resolves.toEqual({ kind: 'success' })
-      expect(b.prompt).toHaveBeenCalledWith([{ type: 'text', text: '后台标签' }], 'queue', undefined, 'req-echo')
+      expect(b.prompt).toHaveBeenCalledWith(
+        [{ type: 'text', text: '后台标签' }], 'queue', expect.any(AbortSignal), 'req-echo',
+      )
     } finally {
       vi.unstubAllGlobals()
       b.restore()

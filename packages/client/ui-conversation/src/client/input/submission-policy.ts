@@ -8,7 +8,7 @@ import {
 } from '@deepseek-ai/dsh-client-store'
 import type { SettingsScope } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {
-  BusyEnterBehavior, ComposerSubmitGesture, InputSubmitMode,
+  BusyEnterBehavior, ComposerSubmitGesture,
 } from '../contract/composer-submission.ts'
 import { BUSY_ENTER_FIELD, DEFAULT_BUSY_ENTER_BEHAVIOR } from '../../submission-settings.ts'
 import type { ConversationSettings } from '../../submission-settings.ts'
@@ -50,7 +50,7 @@ export class ComposerSubmissionPolicy {
     running: boolean,
     gesture: ComposerSubmitGesture,
     steeringAvailable: boolean,
-  ): InputSubmitMode {
+  ): BusyEnterBehavior {
     if (!running || !steeringAvailable) return 'queue'
     const preferred = this.busyEnter.getSnapshot()
     if (gesture === 'enter') return preferred

@@ -11,7 +11,7 @@ import type { ObservableSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { LexicalEditor } from 'lexical'
 import type { QueueRow } from './queue.ts'
-import type { InputSubmitMode } from './composer-submission.ts'
+import type { BusyEnterBehavior, InputSubmitMode } from './composer-submission.ts'
 
 /** Pick-time draft span guarded by the input revision. */
 export interface TokenSpan {
@@ -229,6 +229,8 @@ export interface InputActions {
   pruneImages(ids: readonly DraftAttachmentId[]): void
   /** Enter submission (adjudication / claim transaction / default sink inside). */
   submit(): void
+  /** Submit the current draft as non-waking context for the next admitted request. */
+  inject(): void
 }
 
 /** One surfaced notice (command results, adjudication failures). seq keys re-render of repeats. */
@@ -252,8 +254,8 @@ export interface ComposerKeyboard {
   readonly snapshot: InputState
   /** The shell-owned Lexical editor the composer binds its contenteditable to. */
   readonly editor: LexicalEditor
-  /** Submit with an explicit delivery mode resolved by the keyboard policy. */
-  submit(mode: InputSubmitMode): void
+  /** Submit with the Queue/Steer delivery mode resolved by keyboard policy. */
+  submit(mode: BusyEnterBehavior): void
   /**
    * Steer every still-pending queued message into the running turn (the
    * empty-draft accelerated-Enter gesture; the queue dock's per-row steer

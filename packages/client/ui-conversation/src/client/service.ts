@@ -16,6 +16,7 @@ import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type {
   ISessions, PendingSubmissionRetirement, SessionFace,
 } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { PromptContentPart, SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { ComposerAttachment } from './contract/slots.ts'
@@ -62,6 +63,33 @@ export interface IConversation {
    * @returns completion of the page pull.
    */
   loadOlder(): Promise<void>
+}
+
+/** Exact ordinary-Composer submission exposed before its Session prompt Remote. */
+export interface ConversationPromptSubmission {
+  readonly session: SessionFace
+  readonly requestId: SessionRequestId
+  readonly content: readonly PromptContentPart[]
+  readonly mode: InputSubmitMode
+  readonly signal: AbortSignal
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Await Client policy after serialization and before ordinary Session prompt admission.
+     * @param payload.session - target ordinary Session.
+     * @param payload.requestId - existing local-submission identity.
+     * @param payload.content - exact ordered serialized prompt content.
+     * @param payload.mode - requested delivery mode.
+     * @param payload.signal - caller cancellation spanning admission.
+     * @mode waterfall
+     */
+    'conversation/prompt-submit'(
+      payload: ConversationPromptSubmission,
+      next: () => Promise<void>,
+    ): Promise<void>
+  }
 }
 
 /** Create one browser-only draft descriptor; only its id enters input state. */
@@ -192,7 +220,7 @@ export class ConversationController extends Service implements IConversation {
    * @param session - target session.
    * @param text - serialized prompt text.
    * @param imageIds - ordered draft-local attachment ids.
-   * @param mode - queue or steer delivery selected by composer policy.
+   * @param mode - queue, steer, or explicit non-waking inject delivery.
    * @param signal - optional cancellation for the complete Host admission.
    * @returns the Host admission outcome; local attachment preparation failures reject.
    */
@@ -239,7 +267,28 @@ export class ConversationController extends Service implements IConversation {
       submission.abandon()
       throw error
     }
-    const result = await session.prompt(content, mode, signal, submission.requestId)
+    const admissionSignal = signal ?? new AbortController().signal
+    for (const part of content) Object.freeze(part)
+    Object.freeze(content)
+    try {
+      admissionSignal.throwIfAborted()
+      await this.ctx.waterfall(
+        'conversation/prompt-submit',
+        Object.freeze({
+          session,
+          requestId: submission.requestId,
+          content,
+          mode,
+          signal: admissionSignal,
+        }),
+        () => Promise.resolve(),
+      )
+      admissionSignal.throwIfAborted()
+    } catch (error) {
+      submission.abandon()
+      throw error
+    }
+    const result = await session.prompt(content, mode, admissionSignal, submission.requestId)
     if (!result.ok) return { kind: 'error' }
     if (retirement !== undefined && (await retirement).reason !== 'observed') return { kind: 'error' }
     return { kind: 'success' }

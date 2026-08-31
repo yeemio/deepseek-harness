@@ -323,6 +323,7 @@ function panelProps(data: WorkflowRunChatData, sessions = listState(), openSessi
       removeImage: () => {},
       pruneImages: () => {},
       submit: () => {},
+      inject: () => {},
     },
     useWorkspaces: selector => selector(panelWorkspace),
     useTurnData: () => undefined,

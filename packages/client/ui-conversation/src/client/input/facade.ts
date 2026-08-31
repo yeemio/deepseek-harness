@@ -139,6 +139,7 @@ export class SessionInputShell implements SessionInput {
     removeImage: (id) => { this.removeImage(id) },
     pruneImages: (ids) => { this.pruneImages(ids) },
     submit: () => { this.submit('queue') },
+    inject: () => { this.submit('inject') },
   }
 
   private readonly core = new SubmitMachine()

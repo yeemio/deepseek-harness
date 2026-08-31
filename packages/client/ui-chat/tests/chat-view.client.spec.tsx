@@ -356,6 +356,7 @@ function makeHarness(
       removeImage: () => {},
       pruneImages: () => {},
       submit: () => {},
+      inject: () => {},
     },
     useStore: bindSnapshotSelector(chat),
     actions: chat.actions,

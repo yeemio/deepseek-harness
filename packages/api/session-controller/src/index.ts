@@ -2,8 +2,11 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { errorChain } from '@deepseek-ai/dsh-llm'
+import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
 import { canOpenNativePath, openNativePath } from '@deepseek-ai/dsh-native-command'
+import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -56,10 +59,38 @@ export { ApiSessionNotFound } from './agent.ts'
 export { SessionFileReferences } from './file-references.ts'
 export { SessionSkillCatalog } from './skill-catalog.ts'
 
+/** Exact prompt admission state exposed before an Agent receives the message. */
+export interface SessionPromptPreDelegate {
+  /** Agent that would receive the message. */
+  readonly agent: Agent
+  /** Session owned by the target Agent. */
+  readonly session: Agent['session']
+  /** Complete validated prompt request. */
+  readonly request: SessionPromptRequest
+  /** Exact frozen user message proposed for delegation. */
+  readonly message: UserMessage
+  /** Caller cancellation spanning admission. */
+  readonly signal: AbortSignal
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Host Session business API and Remote namespace owner. */
     sessionController: SessionController
+  }
+
+  interface Events {
+    /**
+     * Await policy after exact message creation and before Agent inbox delegation.
+     * @param payload - target Agent and Session, complete request, exact frozen message, and admission signal.
+     * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+     * @mode waterfall
+     */
+    'session/prompt-pre-delegate'(
+      this: Scoped<Agent>,
+      payload: SessionPromptPreDelegate,
+      next: () => Promise<void>,
+    ): Promise<void>
   }
 }
 
@@ -315,13 +346,13 @@ export class SessionController extends TypertRemoteService {
   /**
    * Admit one prompt after explicitly resuming its Session.
    * @param request - Session identity, prompt content, source metadata, and delivery mode.
-   * @param signal - caller cancellation before prompt admission begins.
-   * @returns acknowledgement that the Agent accepted the prompt.
+   * @param signal - caller cancellation spanning asynchronous prompt admission.
+   * @returns exact identities accepted into the Agent inbox.
    */
   @Remote('prompt')
   prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
     signal.throwIfAborted()
-    return this.commands.prompt(request)
+    return this.commands.prompt(request, signal)
   }
 
   /**

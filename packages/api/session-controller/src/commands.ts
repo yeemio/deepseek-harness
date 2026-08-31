@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
 import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -278,9 +279,11 @@ export class SessionCommandController {
   /**
    * Admit one browser prompt after explicit Agent resume and image validation.
    * @param request - Session identity, prompt content, source metadata, and delivery mode.
-   * @returns acknowledgement that the Agent accepted the prompt.
+   * @param signal - caller cancellation spanning asynchronous admission.
+   * @returns exact identities accepted into the Agent inbox.
    */
-  async prompt(request: SessionPromptRequest): Promise<SessionPromptValue> {
+  async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
+    signal.throwIfAborted()
     const clientTimeZone = request.clientTimeZone === undefined
       ? undefined
       : canonicalClientTimeZone(request.clientTimeZone)
@@ -292,6 +295,7 @@ export class SessionCommandController {
       )
     }
     const agent = await this.resolveAgent(request.sessionId)
+    signal.throwIfAborted()
     const selection = this.agents.selectionFor(agent).current
     if (!routeServed(this.ctx, selection.provider)) {
       throw new RemoteError(
@@ -308,9 +312,11 @@ export class SessionCommandController {
     const hasImage = request.content.some(part => part.type === 'image')
     const admit = async (): Promise<SessionPromptValue> => {
       try {
+        signal.throwIfAborted()
         if (hasImage) {
           const current = this.agents.selectionFor(agent).current
           const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
+          signal.throwIfAborted()
           if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
             throw new RemoteError(
               'session/attachment-invalid',
@@ -320,17 +326,32 @@ export class SessionCommandController {
           }
         }
         const content = await durablePromptContent(this.ctx, request.content)
+        signal.throwIfAborted()
         const message: UserMessage = createUserMessage({ content, source })
-        if (request.mode === 'steer') agent.steer(message)
-        else agent.followup(message)
+        await agentEvents(this.ctx, agent).waterfall(
+          'session/prompt-pre-delegate',
+          Object.freeze({ agent, session: agent.session, request, message, signal }),
+          () => Promise.resolve(),
+        )
+        signal.throwIfAborted()
+        switch (request.mode) {
+          case 'queue': agent.followup(message); break
+          case 'steer': agent.steer(message); break
+          case 'inject': agent.inject(message); break
+          default: {
+            const unsupported: never = request.mode
+            throw new Error(`unsupported prompt delivery mode: ${String(unsupported)}`)
+          }
+        }
+        return { accepted: true, requestId: request.requestId, messageId: message.id }
       } catch (error) {
+        signal.throwIfAborted()
         if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof AttachmentError) {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
         }
         throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: String(error) })
       }
-      return { accepted: true }
     }
     return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
   }

@@ -1404,8 +1404,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       {
         signature: '@Remote(\'prompt\') prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>',
         description: 'Admit one prompt after explicitly resuming its Session.',
-        parameters: [{ name: 'request', description: 'Session identity, prompt content, source metadata, and delivery mode.' }, { name: 'signal', description: 'caller cancellation before prompt admission begins.' }],
-        returns: 'acknowledgement that the Agent accepted the prompt.',
+        parameters: [{ name: 'request', description: 'Session identity, prompt content, source metadata, and delivery mode.' }, { name: 'signal', description: 'caller cancellation spanning asynchronous prompt admission.' }],
+        returns: 'exact identities accepted into the Agent inbox.',
       },
       {
         signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
@@ -3222,6 +3222,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto.',
     description: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`) reuses the session\'s owner scope.',
     parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }],
+  },
+  {
+    name: 'session/prompt-pre-delegate',
+    mode: 'waterfall',
+    signature: '\'session/prompt-pre-delegate\'( this: Scoped<Agent>, payload: SessionPromptPreDelegate, next: () => Promise<void>, ): Promise<void>',
+    summary: 'Await policy after exact message creation and before Agent inbox delegation.',
+    description: 'Await policy after exact message creation and before Agent inbox delegation.',
+    parameters: [{ name: 'payload', description: 'target Agent and Session, complete request, exact frozen message, and admission signal. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
   },
   {
     name: 'settings/document-updated',
@@ -5056,12 +5064,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionProjectionValues = Partial<SessionProjectionMap> & Readonly<Record<string, SessionProjectionValue>>;',
   },
   {
+    name: 'SessionPromptPreDelegate',
+    declaration: 'export interface SessionPromptPreDelegate {\n    readonly agent: Agent;\n    readonly session: Agent[\'session\'];\n    readonly request: SessionPromptRequest;\n    readonly message: UserMessage;\n    readonly signal: AbortSignal;\n}',
+  },
+  {
     name: 'SessionPromptRequest',
-    declaration: 'export interface SessionPromptRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly mode: \'queue\' | \'steer\';\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n}',
+    declaration: 'export interface SessionPromptRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly mode: \'queue\' | \'steer\' | \'inject\';\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n}',
   },
   {
     name: 'SessionPromptValue',
-    declaration: 'export interface SessionPromptValue {\n    readonly accepted: true;\n}',
+    declaration: 'export interface SessionPromptValue {\n    readonly accepted: true;\n    readonly requestId: SessionRequestId;\n    readonly messageId: MessageId;\n}',
   },
   {
     name: 'SessionQueuedItem',
