@@ -201,6 +201,7 @@ describe('sendSession submission echo', () => {
       const sending = b.root.sendSession(session, '带图', [attachment!.id], 'queue')
       // Synchronous: the echo is registered before any encoding starts.
       expect(b.beginSubmission).toHaveBeenCalledWith(expect.objectContaining({
+        mode: 'queue',
         text: '带图',
         images: [expect.objectContaining({ previewUrl: 'blob:echo-1', name: 'a.png' })],
       }))
@@ -261,6 +262,29 @@ describe('sendSession submission echo', () => {
     await b.runtime.dispose()
   })
 
+  it('passes each delivery mode before image serialization', async () => {
+    const b = await echoBench()
+    try {
+      await b.runtime.sessions.updateSessionSnapshot('s1', (draft) => { draft.running = true })
+      const session = b.runtime.sessions.binding('s1')!.session
+      await expect(b.root.sendSession(session, '立即纠偏', [], 'steer'))
+        .resolves.toEqual({ kind: 'success' })
+      expect(b.beginSubmission).toHaveBeenLastCalledWith(expect.objectContaining({
+        mode: 'steer',
+        text: '立即纠偏',
+      }))
+      await expect(b.root.sendSession(session, '稍后处理', [], 'queue'))
+        .resolves.toEqual({ kind: 'success' })
+      expect(b.beginSubmission).toHaveBeenLastCalledWith(expect.objectContaining({
+        mode: 'queue',
+        text: '稍后处理',
+      }))
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
+
   it.each(['reject', 'abort'] as const)(
     '%s in the submission waterfall abandons the echo before the prompt Remote',
     async (outcome) => {
@@ -284,7 +308,6 @@ describe('sendSession submission echo', () => {
       await b.runtime.dispose()
     },
   )
-
   it('hands the preview URL to the image cache on observed retirement instead of revoking it', async () => {
     const b = await echoBench()
     try {
