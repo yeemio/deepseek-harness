@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "repository": "deepseek-ai/deepseek-harness",
+    "remote": "upstream",
+    "branch": "master",
+    "syncedCommit": "dd6322d604e00eec1ba5e0c8541159906a21094a",
+    "syncedVersion": "0.1.2-alpha.3"
+  },
+  "downstream": {
+    "repository": "yeemio/deepseek-harness",
+    "remote": "fork",
+    "requiredPatchCommit": "261756b3056eac991d161dca014e5d15ba0dc7e4",
+    "sourceRevision": 1
+  },
+  "sync": {
+    "strategy": "merge-forward",
+    "historyRewriteAllowed": false
+  },
+  "packageFamily": {
+    "versionRule": "upstream-version-plus-owlcoda-revision",
+    "mixedVersionsAllowed": false
+  }
+}

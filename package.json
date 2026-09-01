@@ -143,6 +143,8 @@
     "constraints": "tsx scripts/check-workspace-constraints.ts",
     "doc-sync": "tsx scripts/run-gates.ts doc-sync",
     "hygiene": "tsx scripts/run-gates.ts hygiene",
+    "verify-owlcoda-downstream": "tsx scripts/verify-owlcoda-downstream.ts",
+    "release:owlcoda:verify": "tsx scripts/verify-owlcoda-downstream.ts --require-source-version && pnpm run release:verify --family dsh",
     "publish:npm-baseline": "tsx scripts/publish-npm-baseline.ts",
     "release:dsh": "tsx scripts/release/bump.ts --family dsh",
     "release:vendor": "tsx scripts/release/bump.ts --family vendor",
