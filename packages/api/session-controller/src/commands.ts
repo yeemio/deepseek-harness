@@ -3,7 +3,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
 import { AttachmentError, admitPromptContent } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -50,6 +49,40 @@ interface SessionReadState {
   readonly id: SessionId
   readonly header: SessionHeader
   readonly events: SessionEvent[]
+}
+
+/** Detach and freeze every caller-owned prompt field before asynchronous admission begins. */
+function snapshotPromptRequest(request: SessionPromptRequest): SessionPromptRequest {
+  const content = Object.freeze(request.content.map(part => Object.freeze(part.type === 'text'
+    ? { type: 'text' as const, text: part.text }
+    : {
+      type: 'image' as const,
+      mediaType: part.mediaType,
+      data: part.data,
+      ...(part.name === undefined ? {} : { name: part.name }),
+    })))
+  return Object.freeze({
+    requestId: request.requestId,
+    sessionId: request.sessionId,
+    mode: request.mode,
+    content,
+    ...(request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone }),
+  })
+}
+
+/** Detach immutable persisted Session metadata from its retained observation. */
+function snapshotSessionHeader(header: SessionHeader): SessionHeader {
+  return Object.freeze({
+    version: header.version,
+    id: header.id,
+    createdAt: header.createdAt,
+    ...(header.cwd === undefined ? {} : { cwd: header.cwd }),
+    ...(header.parentSession === undefined ? {} : { parentSession: header.parentSession }),
+    ...(header.seedLength === undefined ? {} : { seedLength: header.seedLength }),
+    ...(header.origin === undefined ? {} : { origin: header.origin }),
+    ...(header.delegationDepth === undefined ? {} : { delegationDepth: header.delegationDepth }),
+    ...(header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset }),
+  })
 }
 
 /** Implements Session business commands delegated by the Session Controller Remote service. */
@@ -277,73 +310,102 @@ export class SessionCommandController {
   }
 
   /**
-   * Admit one browser prompt after explicit Agent resume and image validation.
+   * Admit one browser prompt before any cold Agent resume, then deliver the exact message.
    * @param request - Session identity, prompt content, source metadata, and delivery mode.
    * @param signal - caller cancellation spanning asynchronous admission.
    * @returns exact identities accepted into the Agent inbox.
    */
   async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
     signal.throwIfAborted()
-    const clientTimeZone = request.clientTimeZone === undefined
+    const admittedRequest = snapshotPromptRequest(request)
+    const clientTimeZone = admittedRequest.clientTimeZone === undefined
       ? undefined
-      : canonicalClientTimeZone(request.clientTimeZone)
-    if (request.clientTimeZone !== undefined && clientTimeZone === undefined) {
+      : canonicalClientTimeZone(admittedRequest.clientTimeZone)
+    if (admittedRequest.clientTimeZone !== undefined && clientTimeZone === undefined) {
       throw new RemoteError(
         'session/invalid-time-zone',
         'clientTimeZone must be UTC or a valid IANA Area/Location name',
-        { value: request.clientTimeZone },
-      )
-    }
-    const agent = await this.resolveAgent(request.sessionId)
-    signal.throwIfAborted()
-    const selection = this.agents.selectionFor(agent).current
-    if (!routeServed(this.ctx, selection.provider)) {
-      throw new RemoteError(
-        'session/model-unavailable',
-        `no adapter serves provider "${selection.provider}"; select a model for this session`,
-        { provider: selection.provider, model: selection.model },
+        { value: admittedRequest.clientTimeZone },
       )
     }
     const source: MessageSource = {
       kind: 'user',
-      rpcId: request.requestId,
+      rpcId: admittedRequest.requestId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
     }
-    const hasImage = request.content.some(part => part.type === 'image')
+    const hasImage = admittedRequest.content.some(part => part.type === 'image')
     const admit = async (): Promise<SessionPromptValue> => {
+      let retainedObservation: SessionObservation | undefined
       try {
-        signal.throwIfAborted()
+        const live = this.ctx.agents.get(admittedRequest.sessionId)
+        let selection: AgentModelSelection
+        let sessionHeader: SessionHeader
+        let activate: () => Promise<Agent>
+        if (live !== undefined) {
+          if (hasApiSessionSubagentOwner(this.ctx, live.session, live)) {
+            throw apiSessionSubagentOwnershipError(admittedRequest.sessionId)
+          }
+          selection = this.agents.selectionFor(live).current
+          sessionHeader = live.session.header
+          activate = () => Promise.resolve(live)
+        } else {
+          const observed = await this.agents.observeAgent(admittedRequest.sessionId, signal)
+          if ('error' in observed) throw observed.error
+          const observation = observed.observation
+          retainedObservation = observation
+          signal.throwIfAborted()
+          selection = this.agents.selectionForObservation(observation)
+          sessionHeader = observation.header
+          activate = async () => {
+            const resolved = await this.agents.resolveObservedAgent(observation, signal)
+            if ('error' in resolved) throw resolved.error
+            return resolved.agent
+          }
+        }
+        if (!routeServed(this.ctx, selection.provider)) {
+          throw new RemoteError(
+            'session/model-unavailable',
+            `no adapter serves provider "${selection.provider}"; select a model for this session`,
+            { provider: selection.provider, model: selection.model },
+          )
+        }
         if (hasImage) {
-          const current = this.agents.selectionFor(agent).current
-          const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
+          const model = await this.ctx.llm.resolveModelInfo(selection.provider, selection.model)
           signal.throwIfAborted()
           if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
             throw new RemoteError(
               'session/attachment-invalid',
-              `Model "${current.model}" does not support image input.`,
+              `Model "${selection.model}" does not support image input.`,
               { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
             )
           }
         }
-        const content = await admitPromptContent(this.ctx.attachments, request.content)
+        const content = await admitPromptContent(this.ctx.attachments, admittedRequest.content)
         signal.throwIfAborted()
         const message: UserMessage = createUserMessage({ content, source })
-        await agentEvents(this.ctx, agent).waterfall(
+        await this.ctx.waterfall(
           'session/prompt-pre-delegate',
-          Object.freeze({ agent, session: agent.session, request, message, signal }),
+          Object.freeze({
+            sessionHeader: snapshotSessionHeader(sessionHeader),
+            request: admittedRequest,
+            message,
+            signal,
+          }),
           () => Promise.resolve(),
         )
         signal.throwIfAborted()
-        switch (request.mode) {
+        const agent = await activate()
+        signal.throwIfAborted()
+        switch (admittedRequest.mode) {
           case 'queue': agent.followup(message); break
           case 'steer': agent.steer(message); break
           case 'inject': agent.inject(message); break
           default: {
-            const unsupported: never = request.mode
+            const unsupported: never = admittedRequest.mode
             throw new Error(`unsupported prompt delivery mode: ${String(unsupported)}`)
           }
         }
-        return { accepted: true, requestId: request.requestId, messageId: message.id }
+        return { accepted: true, requestId: admittedRequest.requestId, messageId: message.id }
       } catch (error) {
         signal.throwIfAborted()
         if (remoteErrorOf(error) !== undefined) throw error
@@ -351,9 +413,13 @@ export class SessionCommandController {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
         }
         throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: String(error) })
+      } finally {
+        retainedObservation?.[Symbol.dispose]()
       }
     }
-    return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+    return hasImage
+      ? this.agents.serializeColdImageAdmission(admittedRequest.sessionId, admit)
+      : admit()
   }
 
   /**

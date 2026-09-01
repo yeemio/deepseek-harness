@@ -12,7 +12,7 @@ An extension could observe an ordinary browser prompt only after Session Control
 
 The ordinary Composer dispatches the awaited `conversation/prompt-submit` Client waterfall after serialization and before `SessionFace.prompt()`. Its frozen payload carries the target Session, existing `SessionRequestId`, frozen ordered content, delivery mode, and one `AbortSignal` that spans the remaining admission. A listener may reject or abort the submission; the Client then abandons its local echo and never calls the prompt Remote. Slash commands and direct subagent continuations do not use this waterfall.
 
-Session Controller dispatches the awaited, Agent-scoped `session/prompt-pre-delegate` waterfall after it creates the exact frozen `UserMessage` and before it calls an Agent delivery method. The payload carries the Agent and its Session, complete validated prompt request, exact message, and admission signal. Listener rejection or cancellation prevents `followup()`, `steer()`, and `inject()`, so no Agent inbox splice or turn starts from that prompt.
+Session Controller snapshots and deep-freezes the validated prompt request before its first await. A live Agent supplies its Session metadata and model selection directly; a cold Session supplies them through one retained, non-activating Session observation. After creating the exact frozen `UserMessage`, Session Controller dispatches the awaited, unscoped `session/prompt-pre-delegate` waterfall with immutable Session metadata, request, exact message, and admission signal. Only an accepted waterfall may resume a cold Agent, and that resume receives the same signal; listener rejection or cancellation therefore causes no Agent resume, publication, inbox splice, turn, or provider call.
 
 The prompt Remote returns `{ accepted: true, requestId, messageId }` only after the selected Agent delivery method accepts the exact message. The request identity is the existing `SessionRequestId`; the change does not add a second correlation identity. Queue maps to `Agent.followup()`, Steer maps to `Agent.steer()`, and Inject maps to `Agent.inject()` without fallback or inference.
 
@@ -20,11 +20,13 @@ The public `inputActions.inject()` action submits the current ordinary draft as 
 
 ## Verification
 
-Session Controller tests pin exact request, signal, frozen message, receipt identities, one-to-one delivery mapping, and zero Agent inbox or Session-log effect after listener rejection or cancellation. Conversation orchestration tests pin the serialized Client payload, pre-Remote ordering, echo abandonment, explicit Inject, and unchanged default Queue submission.
+Session Controller tests pin detached deep-frozen request content, immutable request and message identities across caller and listener mutation, one-to-one delivery mapping, and zero Agent resume, publication, inbox, or Session-log effect when a cold persisted Session is rejected or cancelled. Conversation orchestration tests pin the serialized Client payload, pre-Remote ordering, echo abandonment, explicit Inject, and unchanged default Queue submission.
 
 ## Alternatives considered
 
 **Observe a Session event after delegation.** Rejected because the Agent may already have spliced the inbox or started a turn before policy runs, so a later observer cannot provide admission authority.
+
+**Keep Host admission Agent-scoped.** Rejected because resolving the scope would activate a cold Agent before the listener could refuse it. Immutable persisted Session metadata identifies the target without granting lifecycle authority.
 
 **Add another prompt-submission identity.** Rejected because `SessionRequestId` already correlates the Client echo, prompt request, queue projection, and durable user source; another identifier would create reconciliation without adding information.
 
@@ -34,4 +36,4 @@ Session Controller tests pin exact request, signal, frozen message, receipt iden
 
 ## Consequences
 
-An integration can bind or refuse the exact ordinary input at both Client and Host admission boundaries without private imports or Agent-loop changes. The waterfalls add only listener latency when extensions register them; with no listener, the existing submission path and gestures remain unchanged. A listener that performs durable coordination owns its own idempotency and failure vocabulary, while DSH owns only the awaited ordering, cancellation, exact identities, and Agent delivery result.
+An integration can bind or refuse the exact ordinary input at both Client and Host admission boundaries without private imports or Agent-loop changes. Host listeners receive immutable Session metadata rather than a live Agent, so policy cannot depend on activation that it is meant to authorize. The waterfalls add only listener latency when extensions register them; with no listener, the existing submission path and gestures remain unchanged. A listener that performs durable coordination owns its own idempotency and failure vocabulary, while DSH owns only the awaited ordering, cancellation, exact identities, and Agent delivery result.

@@ -12,7 +12,7 @@ Status: implemented
 
 普通 Composer 在序列化之后、调用 `SessionFace.prompt()` 之前分派 awaited `conversation/prompt-submit` Client waterfall。其冻结 payload 携带目标 Session、现有 `SessionRequestId`、冻结且有序的内容、交付模式，以及覆盖剩余准入流程的同一个 `AbortSignal`。listener 可以拒绝或中止提交；Client 随后放弃本地回显，并且绝不调用 prompt Remote。slash command 与 direct subagent continuation 不使用该 waterfall。
 
-Session Controller 在创建精确且冻结的 `UserMessage` 之后、调用 Agent 交付方法之前，分派 awaited、Agent-scoped `session/prompt-pre-delegate` waterfall。payload 携带 Agent 及其 Session、完整且已验证的 prompt request、精确消息与准入 signal。listener 拒绝或取消会阻止 `followup()`、`steer()` 和 `inject()`，因此该 prompt 不会触发 Agent inbox splice 或 turn。
+Session Controller 在首次 await 前复制并深度冻结已验证的 prompt request。live Agent 直接提供 Session metadata 与模型选择；冷 Session 则通过一份 retained、且不激活 Agent 的 Session observation 提供这些信息。创建精确且冻结的 `UserMessage` 后，Session Controller 使用不可变 Session metadata、request、精确消息与准入 signal 分派 awaited、非 scoped 的 `session/prompt-pre-delegate` waterfall。只有已接纳的 waterfall 才能恢复冷 Agent，而且该恢复接收同一个 signal；因此 listener 拒绝或取消不会产生 Agent 恢复、发布、inbox splice、turn 或 provider call。
 
 只有所选 Agent 交付方法接纳精确消息后，prompt Remote 才返回 `{ accepted: true, requestId, messageId }`。request identity 使用现有 `SessionRequestId`，该变更不增加第二个关联 identity。Queue 映射到 `Agent.followup()`，Steer 映射到 `Agent.steer()`，Inject 映射到 `Agent.inject()`，不存在 fallback 或推断。
 
@@ -20,11 +20,13 @@ Session Controller 在创建精确且冻结的 `UserMessage` 之后、调用 Age
 
 ## 验证
 
-Session Controller 测试固定精确 request、signal、冻结消息、receipt identity、一对一交付映射，以及 listener 拒绝或取消后的零 Agent inbox 与 Session log 效果。Conversation orchestration 测试固定序列化 Client payload、Remote 前置顺序、回显放弃、显式 Inject，以及不变的默认 Queue 提交。
+Session Controller 测试固定 detached 且深度冻结的 request content、调用方与 listener 篡改期间保持不变的 request 和 message identity、一对一交付映射，以及冷持久化 Session 被拒绝或取消时的零 Agent 恢复、发布、inbox 与 Session log 效果。Conversation orchestration 测试固定序列化 Client payload、Remote 前置顺序、回显放弃、显式 Inject，以及不变的默认 Queue 提交。
 
 ## 考虑过的替代方案
 
 **在交付后观察 Session event。**拒绝，因为 Agent 可能已在 policy 运行前 splice inbox 或启动 turn，后置 observer 无法提供准入 authority。
+
+**让 Host 准入保持 Agent-scoped。**拒绝，因为解析该 scope 会在 listener 能够拒绝之前激活冷 Agent。不可变的持久化 Session metadata 能标识目标，而不会授予其要审批的 lifecycle authority。
 
 **新增另一个 prompt submission identity。**拒绝，因为 `SessionRequestId` 已关联 Client 回显、prompt request、queue projection 与 durable user source；另一个 identifier 只会增加 reconciliation，不会增加信息。
 
@@ -34,4 +36,4 @@ Session Controller 测试固定精确 request、signal、冻结消息、receipt 
 
 ## 后果
 
-integration 可以在 Client 与 Host 两个准入边界绑定或拒绝精确普通输入，而无需 private import 或 Agent-loop 变更。只有扩展注册 listener 时 waterfall 才增加 listener latency；没有 listener 时，既有提交路径与 gesture 保持不变。执行 durable coordination 的 listener 拥有自己的幂等与失败词汇，DSH 只拥有 awaited ordering、取消、精确 identity 与 Agent 交付结果。
+integration 可以在 Client 与 Host 两个准入边界绑定或拒绝精确普通输入，而无需 private import 或 Agent-loop 变更。Host listener 接收不可变 Session metadata，而不是 live Agent，因此 policy 不会依赖其本应授权的激活过程。只有扩展注册 listener 时 waterfall 才增加 listener latency；没有 listener 时，既有提交路径与 gesture 保持不变。执行 durable coordination 的 listener 拥有自己的幂等与失败词汇，DSH 只拥有 awaited ordering、取消、精确 identity 与 Agent 交付结果。

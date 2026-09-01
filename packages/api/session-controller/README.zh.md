@@ -31,7 +31,7 @@ Client adapter 提供 `SessionEventStream`，即绑定到一个普通 Session �
 
 Session 对象还承载本地提交回显：`session.beginSubmission` 在调用方序列化与 prompt 之前，同步把一条回显写入 `SessionSnapshot.pendingSubmissions`，会话 UI 因此能在点击提交的当帧显示消息。Session 根据当前运行状态与请求的投递模式推导每条回显的 `transcript`、`queued` 或 `steering` 位置，并在序列化期间保留该位置。prompt 的 `requestId` 是关联标识：Host 把它回显为 durable user source 的 `rpcId`，queue occurrence 也把它投影为 `SessionQueuedItem.rpcId`。回显在观察到其 durable event 或 queue occurrence 后延迟一个动画帧退休，该延迟保证替代内容就绪前回显仍可渲染；带标识的 prompt 失败或被放弃时立即退休，销毁时按 failed 退休；每次退休恰好触发一次注册的 `onRetire` 回调。回显只存在于 Client 内存；刷新与重连只从 durable event 重建会话。
 
-Prompt admission 让同一个 `AbortSignal` 贯穿图片持久化与消息构造。Session Controller 创建精确且冻结的 `UserMessage` 后、调用 `Agent.followup()`、`Agent.steer()` 或 `Agent.inject()` 前，会携带完整 request 与 message 等待 Agent-scoped `session/prompt-pre-delegate` waterfall。listener 拒绝或取消会阻止所有 Agent 交付方法。成功准入会返回现有 request identity 与已接纳的 `MessageId`；Queue、Steer 与不唤醒执行的 Inject 一对一映射到各自 Agent 操作。
+Prompt admission 在首次异步操作前复制并深度冻结已验证的 request，再让同一个 `AbortSignal` 贯穿冷 Session 观察、图片持久化、消息构造、policy 与恢复。冷 Session 保持未激活状态，直到 Session Controller 创建精确且冻结的 `UserMessage`，并携带不可变 Session metadata、request 与 message 等待非 scoped 的 `session/prompt-pre-delegate` waterfall；因此 listener 拒绝或取消会阻止 Agent 恢复、发布与交付。准入成功后，Queue、Steer 与不唤醒执行的 Inject 分别一对一映射到 `Agent.followup()`、`Agent.steer()` 与 `Agent.inject()`，响应会返回快照中的 request identity 和已接纳的 `MessageId`。
 
 -----
 

@@ -16,14 +16,14 @@ import type {
   LlmModelReasoningInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk,
   UserMessage,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionPromptRequest, SessionRequestId } from '../src/types.ts'
 import { ApiSessionAgentController } from '../src/agent.ts'
 import { buildModelCatalog } from '../src/catalog.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { createSessionTestRemote } from './test-remote.ts'
+import { createSessionTestRemote, testSessionPersistence } from './test-remote.ts'
 
 function request<P>(payload: P): P {
   return payload
@@ -158,7 +158,7 @@ function currentSelection(ctx: Context, sessionId: SessionId) {
 }
 
 describe('Web session model selection', () => {
-  it('awaits the exact frozen prompt before delegation and returns its identities', async () => {
+  it('delivers from a detached deep-frozen prompt snapshot when the caller and listener mutate inputs', async () => {
     const { ctx, agent, sessionId } = await harness()
     const followup = vi.fn()
     const steer = vi.fn()
@@ -176,30 +176,54 @@ describe('Web session model selection', () => {
       content: [{ type: 'text', text: 'admit exactly this' }],
     }
     let witnessed: {
-      readonly agent: Agent
-      readonly session: Agent['session']
+      readonly sessionHeader: SessionHeader
       readonly request: SessionPromptRequest
       readonly message: UserMessage
       readonly signal: AbortSignal
     } | undefined
+    let requestMutationBlocked = false
+    let contentMutationBlocked = false
     ctx.on('session/prompt-pre-delegate', async (payload, next) => {
       witnessed = payload
       expect(followup).not.toHaveBeenCalled()
+      Object.assign(request, {
+        requestId: 'caller-mutated' as SessionRequestId,
+        mode: 'inject' as const,
+      })
+      Object.assign(request.content[0] as { type: 'text'; text: string }, { text: 'caller mutated content' })
+      try {
+        Object.assign(payload.request, { mode: 'steer' as const })
+      } catch {
+        requestMutationBlocked = true
+      }
+      try {
+        Object.assign(payload.request.content[0] as { type: 'text'; text: string }, { text: 'listener mutated content' })
+      } catch {
+        contentMutationBlocked = true
+      }
       await next()
     })
 
-    const value = expectValue(await remote.prompt(request, controller.signal))
+    const result = await remote.prompt(request, controller.signal)
+    if (!result.ok) throw result.error
+    const value = result.value
 
-    expect(witnessed?.agent === agent).toBe(true)
-    expect(witnessed?.session === agent.session).toBe(true)
-    expect(witnessed?.request === request).toBe(true)
+    expect(witnessed?.sessionHeader).toEqual(agent.session.header)
+    expect(witnessed?.sessionHeader === agent.session.header).toBe(false)
+    expect(Object.isFrozen(witnessed?.sessionHeader)).toBe(true)
+    expect(witnessed?.request === request).toBe(false)
+    expect(Object.isFrozen(witnessed?.request)).toBe(true)
+    expect(Object.isFrozen(witnessed?.request.content)).toBe(true)
+    expect(Object.isFrozen(witnessed?.request.content[0])).toBe(true)
+    expect(requestMutationBlocked).toBe(true)
+    expect(contentMutationBlocked).toBe(true)
     expect(witnessed?.signal === controller.signal).toBe(true)
     expect(Object.isFrozen(witnessed?.message)).toBe(true)
-    expect(witnessed?.message.source).toEqual({ kind: 'user', rpcId: request.requestId })
-    expect(witnessed?.message.content).toEqual(request.content)
+    expect(witnessed?.message.source).toEqual({ kind: 'user', rpcId: 'prompt-witness-1' })
+    expect(witnessed?.message.content).toEqual([{ type: 'text', text: 'admit exactly this' }])
     expect(value).toEqual({
       accepted: true,
-      requestId: request.requestId,
+      requestId: 'prompt-witness-1',
       messageId: witnessed?.message.id,
     })
     expect(followup).toHaveBeenCalledWith(witnessed?.message)
@@ -276,6 +300,78 @@ describe('Web session model selection', () => {
       expect(agent.inbox.nextTurn).toEqual([])
       expect(agent.inbox.nextStep).toEqual([])
       expect(agent.session.events).toHaveLength(eventCount)
+      await ctx.fiber.dispose()
+    },
+  )
+
+  it.each(['reject', 'abort'] as const)(
+    '%s on a cold persisted Session occurs before Agent resume or publication',
+    async (outcome) => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SystemPrompt, { persona: '' })
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(AgentRegistry)
+      ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [
+        { provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek Chat' },
+      ]))
+      const sessionId = SessionId(`cold-prompt-${outcome}`)
+      const header: SessionHeader = {
+        version: 0,
+        id: sessionId,
+        createdAt: 1,
+        cwd: '/persisted/project',
+      }
+      ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
+        inspect: () => Promise.resolve({ meta: header, events: [] }),
+      }) as never)
+      const create = vi.spyOn(ctx.agents, 'create')
+      let activatedAgent: Agent | undefined
+      const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async () => {
+        const session = ctx.sessions.create(sessionId, { meta: header })
+        activatedAgent = {
+          id: sessionId,
+          session,
+          status: 'idle',
+          ctx,
+          inbox: { nextTurn: [], nextStep: [] },
+          followup: vi.fn(),
+          steer: vi.fn(),
+          inject: vi.fn(),
+        } as unknown as Agent
+        ctx.agents.register(activatedAgent)
+        return { agent: activatedAgent, dispose: () => Promise.resolve() }
+      })
+      const published = vi.fn()
+      ctx.on('agent/created', ({ agent: created }) => { published(created.id) })
+      const remote = createSessionTestRemote(ctx, {
+        defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+        cwd: '/tmp',
+      })
+      const controller = new AbortController()
+      ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
+        if (outcome === 'reject') throw new Error('business admission refused')
+        controller.abort(new Error('caller cancelled admission'))
+        await next()
+      })
+
+      const result = await remote.prompt({
+        requestId: `cold-${outcome}` as SessionRequestId,
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: outcome }],
+      }, controller.signal)
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: outcome === 'abort' ? 'gateway/cancelled' : 'session/agent-busy' },
+      })
+      expect(resume).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      expect(published).not.toHaveBeenCalled()
+      expect(activatedAgent).toBeUndefined()
+      expect(ctx.agents.get(sessionId)).toBeUndefined()
+      expect(ctx.sessions.get(sessionId)).toBeUndefined()
       await ctx.fiber.dispose()
     },
   )
