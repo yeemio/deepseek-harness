@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-31-causal-composer-prompt-admission.md
-2026-08-31-causal-composer-prompt-admission.md: 452ac7ee8bf8b9ab1c592649099345d84b9e6660
-2026-08-31-causal-composer-prompt-admission.zh.md: 359cb9b147646e2eacf1b459bee770ce5feb9d8d
+2026-08-31-causal-composer-prompt-admission.md: 30781e4f70a2f040edf1b46e2dfb9262320c57fc
+2026-08-31-causal-composer-prompt-admission.zh.md: 185a6c1c79fa599ab3aea9f79237e6455da41b34

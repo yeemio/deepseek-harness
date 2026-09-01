@@ -79,6 +79,7 @@ function snapshotSessionHeader(header: SessionHeader): SessionHeader {
     ...(header.cwd === undefined ? {} : { cwd: header.cwd }),
     ...(header.parentSession === undefined ? {} : { parentSession: header.parentSession }),
     ...(header.seedLength === undefined ? {} : { seedLength: header.seedLength }),
+    /* v8 ignore next -- the ordinary-prompt ownership fence rejects origin-marked Sessions before snapshotting. */
     ...(header.origin === undefined ? {} : { origin: header.origin }),
     ...(header.delegationDepth === undefined ? {} : { delegationDepth: header.delegationDepth }),
     ...(header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset }),
@@ -383,6 +384,7 @@ export class SessionCommandController {
         const content = await admitPromptContent(this.ctx.attachments, admittedRequest.content)
         signal.throwIfAborted()
         const message: UserMessage = createUserMessage({ content, source })
+        const delegation = { result: undefined as Promise<SessionPromptValue> | undefined }
         await this.ctx.waterfall(
           'session/prompt-pre-delegate',
           Object.freeze({
@@ -391,21 +393,32 @@ export class SessionCommandController {
             message,
             signal,
           }),
-          () => Promise.resolve(),
+          async () => {
+            if (delegation.result !== undefined) return
+            delegation.result = (async () => {
+              signal.throwIfAborted()
+              const agent = await activate()
+              signal.throwIfAborted()
+              switch (admittedRequest.mode) {
+                case 'queue': agent.followup(message); break
+                case 'steer': agent.steer(message); break
+                case 'inject': agent.inject(message); break
+                /* v8 ignore next 3 -- snapshotPromptRequest rejects unknown modes before this closed-union dispatch. */
+                default: {
+                  const unsupported: never = admittedRequest.mode
+                  throw new Error(`unsupported prompt delivery mode: ${String(unsupported)}`)
+                }
+              }
+              return { accepted: true, requestId: admittedRequest.requestId, messageId: message.id }
+            })()
+            await delegation.result
+          },
         )
         signal.throwIfAborted()
-        const agent = await activate()
-        signal.throwIfAborted()
-        switch (admittedRequest.mode) {
-          case 'queue': agent.followup(message); break
-          case 'steer': agent.steer(message); break
-          case 'inject': agent.inject(message); break
-          default: {
-            const unsupported: never = admittedRequest.mode
-            throw new Error(`unsupported prompt delivery mode: ${String(unsupported)}`)
-          }
+        if (delegation.result === undefined) {
+          throw new Error('session/prompt-pre-delegate listener vetoed delegation')
         }
-        return { accepted: true, requestId: admittedRequest.requestId, messageId: message.id }
+        return await delegation.result
       } catch (error) {
         signal.throwIfAborted()
         if (remoteErrorOf(error) !== undefined) throw error

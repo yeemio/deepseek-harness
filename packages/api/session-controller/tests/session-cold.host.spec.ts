@@ -668,6 +668,14 @@ describe('subagent ownership fence', () => {
     if (!queued.ok) expect(queued.error.code).toBe('session/agent-busy')
     expect(updateInbox).not.toHaveBeenCalled()
 
+    const prompted = await remote.prompt(promptRequest({
+      sessionId: originChild.id,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'generic prompt' }],
+    }))
+    expect(prompted.ok).toBe(false)
+    if (!prompted.ok) expect(prompted.error.code).toBe('session/agent-busy')
+
     const selection = await remote.selectModel(request({
       sessionId: startingChild.id,
       provider: 'p',

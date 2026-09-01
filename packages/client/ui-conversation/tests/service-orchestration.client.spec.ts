@@ -262,6 +262,41 @@ describe('sendSession submission echo', () => {
     await b.runtime.dispose()
   })
 
+  it('treats a submission listener that omits next as a veto before the prompt Remote', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      b.runtime.ctx.on('conversation/prompt-submit', async () => {})
+
+      const result = await b.root.sendSession(session, 'vetoed input', [], 'queue')
+
+      expect(b.prompt).not.toHaveBeenCalled()
+      expect(b.abandon).toHaveBeenCalledOnce()
+      expect(result).toEqual({ kind: 'error' })
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
+
+  it('calls the prompt Remote once when a submission listener calls next twice', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      b.runtime.ctx.on('conversation/prompt-submit', async (_payload, next) => {
+        await next()
+        await next()
+      })
+
+      await expect(b.root.sendSession(session, 'single delivery', [], 'queue'))
+        .resolves.toEqual({ kind: 'success' })
+      expect(b.prompt).toHaveBeenCalledOnce()
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
+
   it('passes each delivery mode before image serialization', async () => {
     const b = await echoBench()
     try {

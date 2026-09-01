@@ -88,6 +88,9 @@ async function harness(logged?: {
   model: string
   reasoningEffort?: ReasoningEffortId
   adapterDefaults?: LlmCallConfigAdapterDefaults
+}, sessionMeta?: {
+  delegationDepth?: number
+  agentPreset?: string
 }): Promise<{
   ctx: Context
   agent: Agent
@@ -117,7 +120,7 @@ async function harness(logged?: {
     { provider: 'duplicate', id: 'same', name: 'Same' },
     { provider: 'duplicate', id: 'same', name: 'Same Again' },
   ]))
-  const session = ctx.sessions.create()
+  const session = ctx.sessions.create(undefined, sessionMeta === undefined ? undefined : { meta: sessionMeta })
   if (logged !== undefined) {
     const { adapterDefaults, ...config } = logged
     session.append('request/header', {
@@ -159,7 +162,10 @@ function currentSelection(ctx: Context, sessionId: SessionId) {
 
 describe('Web session model selection', () => {
   it('delivers from a detached deep-frozen prompt snapshot when the caller and listener mutate inputs', async () => {
-    const { ctx, agent, sessionId } = await harness()
+    const { ctx, agent, sessionId } = await harness(undefined, {
+      delegationDepth: 2,
+      agentPreset: 'causal-admission-test',
+    })
     const followup = vi.fn()
     const steer = vi.fn()
     const inject = vi.fn()
@@ -304,7 +310,7 @@ describe('Web session model selection', () => {
     },
   )
 
-  it.each(['reject', 'abort'] as const)(
+  it.each(['reject', 'abort', 'omit-next'] as const)(
     '%s on a cold persisted Session occurs before Agent resume or publication',
     async (outcome) => {
       const ctx = new Context()
@@ -351,8 +357,10 @@ describe('Web session model selection', () => {
       const controller = new AbortController()
       ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
         if (outcome === 'reject') throw new Error('business admission refused')
-        controller.abort(new Error('caller cancelled admission'))
-        await next()
+        if (outcome === 'abort') {
+          controller.abort(new Error('caller cancelled admission'))
+          await next()
+        }
       })
 
       const result = await remote.prompt({
@@ -375,6 +383,64 @@ describe('Web session model selection', () => {
       await ctx.fiber.dispose()
     },
   )
+
+  it('activates and delivers once when a cold Session listener calls next twice', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SystemPrompt, { persona: '' })
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(AgentRegistry)
+    ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [
+      { provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek Chat' },
+    ]))
+    const sessionId = SessionId('cold-prompt-double-next')
+    const header: SessionHeader = {
+      version: 0,
+      id: sessionId,
+      createdAt: 1,
+      cwd: '/persisted/project',
+    }
+    ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
+      inspect: () => Promise.resolve({ meta: header, events: [] }),
+    }) as never)
+    let followup: ReturnType<typeof vi.fn> | undefined
+    const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async () => {
+      const session = ctx.sessions.create(sessionId, { meta: header })
+      followup = vi.fn()
+      const agent = {
+        id: sessionId,
+        session,
+        status: 'idle',
+        ctx,
+        inbox: { nextTurn: [], nextStep: [] },
+        followup,
+        steer: vi.fn(),
+        inject: vi.fn(),
+      } as unknown as Agent
+      ctx.agents.register(agent)
+      return { agent, dispose: () => Promise.resolve() }
+    })
+    const remote = createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
+      await next()
+      await next()
+    })
+
+    const result = await remote.prompt({
+      requestId: 'cold-double-next' as SessionRequestId,
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'deliver once' }],
+    })
+
+    expect(result).toMatchObject({ ok: true, value: { accepted: true } })
+    expect(resume).toHaveBeenCalledOnce()
+    expect(followup).toHaveBeenCalledOnce()
+    await ctx.fiber.dispose()
+  })
 
   it('validates an ordered image batch before persisting any member', async () => {
     const { ctx, agent, sessionId } = await harness()
@@ -616,6 +682,7 @@ describe('Web session model selection', () => {
     }))
     ctx.llm.registerAdapter(['string-failure'], new class extends CatalogAdapter {
       override listModels(): Promise<readonly LlmModelInfo[]> {
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- non-Error provider normalization is the scenario.
         return Promise.reject('string catalog failure')
       }
     }('String Failure', []))
@@ -874,6 +941,7 @@ describe('Web session model selection', () => {
     }('Image Capable', []))
     ctx.llm.registerAdapter(['string-error'], new class extends CatalogAdapter {
       override resolveModel(): Promise<LlmResolvedModelInfo> {
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- non-Error provider normalization is the scenario.
         return Promise.reject('string selection failure')
       }
     }('String Error', []))

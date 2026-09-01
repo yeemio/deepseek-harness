@@ -214,6 +214,7 @@ export class ApiSessionAgentController {
   /**
    * Resolve one ordinary Session from an already-retained exact observation.
    * @param observation - Host-owned observation whose preparation stays pinned through setup.
+   * @param signal - caller cancellation spanning cold Session activation.
    * @returns the live Agent or a stable Session-domain failure.
    */
   async resolveObservedAgent(
