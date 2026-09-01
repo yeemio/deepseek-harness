@@ -79,26 +79,31 @@ function errorFrom(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value), { cause: value })
 }
 
-function waitForResume(promise: Promise<Agent>, signal: AbortSignal | undefined): Promise<Agent> {
+function waitForResume(
+  promise: Promise<Agent>,
+  signal: AbortSignal | undefined,
+  releaseOnAbort: (reason: unknown) => void,
+): Promise<Agent> {
   if (signal === undefined) return promise
   return new Promise<Agent>((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener('abort', onAbort)
+    const onSignalAbort = () => {
+      signal.removeEventListener('abort', onSignalAbort)
+      releaseOnAbort(signal.reason)
       reject(errorFrom(signal.reason))
     }
-    signal.addEventListener('abort', onAbort, { once: true })
+    signal.addEventListener('abort', onSignalAbort, { once: true })
     void promise.then(
       (agent) => {
-        signal.removeEventListener('abort', onAbort)
+        signal.removeEventListener('abort', onSignalAbort)
         resolve(agent)
       },
       (error: unknown) => {
-        signal.removeEventListener('abort', onAbort)
+        signal.removeEventListener('abort', onSignalAbort)
         reject(errorFrom(error))
       },
     )
     if (signal.aborted) {
-      onAbort()
+      onSignalAbort()
       return
     }
   })
@@ -285,10 +290,17 @@ export class ApiSessionAgentController {
       resume = { controller, promise, waiters }
       this.resumes.set(sessionId, resume)
     }
+    const flight = resume
     const waiter = Symbol(sessionId)
-    resume.waiters.add(waiter)
+    flight.waiters.add(waiter)
+    const releaseWaiter = (reason: unknown): void => {
+      if (!flight.waiters.delete(waiter)) return
+      if (flight.waiters.size === 0 && this.resumes.get(sessionId) === flight) {
+        flight.controller.abort(errorFrom(reason))
+      }
+    }
     try {
-      return { agent: await waitForResume(resume.promise, signal) }
+      return { agent: await waitForResume(flight.promise, signal, releaseWaiter) }
     } catch (error: unknown) {
       if (error instanceof ApiSessionNotFound) {
         return { error: new RemoteError('session/not-found', error.message, { sessionId }) }
@@ -310,10 +322,7 @@ export class ApiSessionAgentController {
         ),
       }
     } finally {
-      resume.waiters.delete(waiter)
-      if (resume.waiters.size === 0 && this.resumes.get(sessionId) === resume) {
-        resume.controller.abort(errorFrom(signal?.reason))
-      }
+      releaseWaiter(signal?.reason)
     }
   }
 

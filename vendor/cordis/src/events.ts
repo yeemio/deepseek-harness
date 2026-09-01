@@ -278,13 +278,9 @@ export class EventsService {
       let settled = false
       let result: any
       let failure: unknown
-      const next = () => {
+      let invokingListener = true
+      const invokeNext = () => {
         if (closed || settled) throw new Error('sealed waterfall continuation called after listener settled')
-        if (called) {
-          if (failed) throw failure
-          return result
-        }
-        called = true
         try {
           result = invoke(index + 1)
           return result
@@ -294,12 +290,26 @@ export class EventsService {
           throw error
         }
       }
+      const next = () => {
+        if (closed || settled) throw new Error('sealed waterfall continuation called after listener settled')
+        if (called) {
+          if (failed) throw failure
+          return result
+        }
+        called = true
+        if (invokingListener) return invokeNext()
+        // Defer continuations called from an async frame so the listener's
+        // already-queued settlement reaction can close a returned veto first.
+        return result = Promise.resolve().then(invokeNext)
+      }
       let listenerResult: any
       try {
         listenerResult = cb(...args, next)
       } catch (error: unknown) {
         settled = true
         throw error
+      } finally {
+        invokingListener = false
       }
       if (listenerResult !== null
         && (typeof listenerResult === 'object' || typeof listenerResult === 'function')

@@ -341,6 +341,35 @@ describe('sendSession submission echo', () => {
     await b.runtime.dispose()
   })
 
+  it('does not let a queued next outlive an async listener veto', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      const queuedNext = Promise.withResolvers<'resolved' | 'rejected'>()
+      b.runtime.ctx.on('conversation/prompt-submit', async (_payload, next) => {
+        queueMicrotask(() => {
+          try {
+            void next().then(
+              () => { queuedNext.resolve('resolved') },
+              () => { queuedNext.resolve('rejected') },
+            )
+          } catch {
+            queuedNext.resolve('rejected')
+          }
+        })
+      })
+
+      await expect(b.root.sendSession(session, 'queued veto bypass', [], 'queue'))
+        .resolves.toEqual({ kind: 'error' })
+      await expect(queuedNext.promise).resolves.toBe('rejected')
+      expect(b.prompt).not.toHaveBeenCalled()
+      expect(b.abandon).toHaveBeenCalledOnce()
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
+
   it('passes each delivery mode before image serialization', async () => {
     const b = await echoBench()
     try {

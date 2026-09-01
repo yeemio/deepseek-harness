@@ -10,9 +10,9 @@ Status: implemented
 
 ## 决定
 
-普通 Composer 在序列化之后、调用 `SessionFace.prompt()` 之前分派 awaited `conversation/prompt-submit` Client waterfall。其冻结 payload 携带目标 Session、现有 `SessionRequestId`、冻结且有序的内容、交付模式，以及覆盖剩余准入流程的同一个 `AbortSignal`。prompt Remote 只在 single-start 最终 continuation 内运行：listener 可以通过省略 `next()` 否决，也可以拒绝或中止；Client 随后放弃本地回显，且不会调用 Remote。slash command 与 direct subagent continuation 不使用该 waterfall。
+普通 Composer 在序列化之后、调用 `SessionFace.prompt()` 之前分派 awaited `conversation/prompt-submit` Client waterfall。其冻结 payload 携带目标 Session、现有 `SessionRequestId`、冻结且有序的内容、交付模式，以及覆盖剩余准入流程的同一个 `AbortSignal`。prompt Remote 只在 single-start 最终 continuation 内运行：省略 `next()`，或在该 continuation 开始前拒绝或中止，会让 Client 放弃本地回显且不调用 Remote。continuation 一旦开始，其 Remote 结果即为权威事实，因此 listener 在 `next()` 之后失败，不能把已接纳的提交改写为可重试失败。slash command 与 direct subagent continuation 不使用该 waterfall。
 
-Session Controller 在首次 await 前复制并深度冻结已验证的 prompt request。live Agent 直接提供 Session metadata 与模型选择；冷 Session 则通过一份 retained、且不激活 Agent 的 Session observation 提供这些信息。创建精确且冻结的 `UserMessage` 后，Session Controller 使用不可变 Session metadata、request、精确消息与准入 signal 分派 awaited、非 scoped 的 `session/prompt-pre-delegate` waterfall。Agent 激活与交付只在 single-start 最终 continuation 内运行，冷恢复也接收同一个 signal；因此省略 `next()`、listener 拒绝或取消均不会产生 Agent 恢复、发布、inbox splice、turn 或 provider call。
+Session Controller 在首次 await 前复制并深度冻结已验证的 prompt request。live Agent 直接提供 Session metadata 与模型选择；冷 Session 则通过一份 retained、且不激活 Agent 的 Session observation 提供这些信息。创建精确且冻结的 `UserMessage` 后，Session Controller 使用不可变 Session metadata、request、精确消息与准入 signal 分派 awaited、非 scoped 的 `session/prompt-pre-delegate` waterfall。Agent 激活与交付只在 single-start 最终 continuation 内运行，冷恢复也接收同一个 signal。省略 `next()`，或在该 continuation 开始前拒绝或取消，因此不会产生 Agent 恢复、发布、inbox splice、turn 或 provider call。激活与交付一旦开始，其结果即为权威事实：listener 后续失败不能把已完成交付改写为可重试失败；取消仍会中断尚未完成的冷恢复或交付。
 
 只有所选 Agent 交付方法接纳精确消息后，prompt Remote 才返回 `{ accepted: true, requestId, messageId }`。request identity 使用现有 `SessionRequestId`，该变更不增加第二个关联 identity。Queue 映射到 `Agent.followup()`，Steer 映射到 `Agent.steer()`，Inject 映射到 `Agent.inject()`，不存在 fallback 或推断。
 
@@ -20,7 +20,7 @@ Session Controller 在首次 await 前复制并深度冻结已验证的 prompt r
 
 ## 验证
 
-Session Controller 测试固定 detached 且深度冻结的 request content、调用方与 listener 篡改期间保持不变的 request 和 message identity、一对一交付映射，以及冷持久化 Session 因省略 continuation 被否决、被拒绝或被取消时的零 Agent 恢复、发布、inbox 与 Session log 效果。Conversation orchestration 测试固定序列化 Client payload、Remote 前置顺序、省略 continuation 的否决与回显放弃、显式 Inject，以及不变的默认 Queue 提交。
+Session Controller 测试固定 detached 且深度冻结的 request content、调用方与 listener 篡改期间保持不变的 request 和 message identity、一对一交付映射、冷持久化 Session 在 release 前被否决或取消时的零 Agent 恢复、发布、inbox 与 Session log 效果，以及共享冷恢复中的取消隔离。Conversation orchestration 测试固定序列化 Client payload、Remote 前置顺序、省略 continuation 的否决与回显放弃、release 后的结果权威性、显式 Inject，以及不变的默认 Queue 提交。
 
 ## 考虑过的替代方案
 

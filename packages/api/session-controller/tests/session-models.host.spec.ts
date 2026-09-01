@@ -335,7 +335,7 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
-  it.each(['reject', 'abort', 'omit-next', 'late-next'] as const)(
+  it.each(['reject', 'abort', 'omit-next', 'late-next', 'queued-next'] as const)(
     '%s on a cold persisted Session occurs before Agent resume or publication',
     async (outcome) => {
       const ctx = new Context()
@@ -381,6 +381,7 @@ describe('Web session model selection', () => {
       })
       const controller = new AbortController()
       let lateNext: (() => Promise<void>) | undefined
+      const queuedNext = Promise.withResolvers<'resolved' | 'rejected'>()
       ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
         if (outcome === 'reject') throw new Error('business admission refused')
         if (outcome === 'abort') {
@@ -388,6 +389,18 @@ describe('Web session model selection', () => {
           await next()
         }
         if (outcome === 'late-next') lateNext = next
+        if (outcome === 'queued-next') {
+          queueMicrotask(() => {
+            try {
+              void next().then(
+                () => { queuedNext.resolve('resolved') },
+                () => { queuedNext.resolve('rejected') },
+              )
+            } catch {
+              queuedNext.resolve('rejected')
+            }
+          })
+        }
       })
 
       const result = await remote.prompt({
@@ -414,6 +427,9 @@ describe('Web session model selection', () => {
         expect(published).not.toHaveBeenCalled()
         expect(ctx.agents.get(sessionId)).toBeUndefined()
         expect(ctx.sessions.get(sessionId)).toBeUndefined()
+      }
+      if (outcome === 'queued-next') {
+        await expect(queuedNext.promise).resolves.toBe('rejected')
       }
       await ctx.fiber.dispose()
     },
@@ -579,6 +595,78 @@ describe('Web session model selection', () => {
     await expect(second).resolves.toMatchObject({ ok: true, value: { accepted: true } })
     expect(resume).toHaveBeenCalledOnce()
     expect(followup).toHaveBeenCalledOnce()
+    await ctx.fiber.dispose()
+  })
+
+  it('stops a lone cold resume when cancellation wins the publication turn', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SystemPrompt, { persona: '' })
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(AgentRegistry)
+    ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [
+      { provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek Chat' },
+    ]))
+    const sessionId = SessionId('cold-prompt-publication-cancellation')
+    const header: SessionHeader = {
+      version: 0,
+      id: sessionId,
+      createdAt: 1,
+      cwd: '/persisted/project',
+    }
+    ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
+      inspect: () => Promise.resolve({ meta: header, events: [] }),
+    }) as never)
+    const resumeStarted = Promise.withResolvers<AbortSignal>()
+    const releaseResume = Promise.withResolvers<undefined>()
+    const followup = vi.fn()
+    const steer = vi.fn()
+    const inject = vi.fn()
+    const published = vi.fn()
+    ctx.on('agent/created', ({ agent }) => { published(agent.id) })
+    vi.spyOn(ctx.agents, 'resume').mockImplementation(async (options) => {
+      const resumeSignal = options.signal
+      if (resumeSignal === undefined) throw new Error('cold prompt resume signal missing')
+      resumeStarted.resolve(resumeSignal)
+      await releaseResume.promise
+      resumeSignal.throwIfAborted()
+      const session = ctx.sessions.create(sessionId, { meta: header })
+      const resumed = {
+        id: sessionId,
+        session,
+        status: 'idle',
+        ctx,
+        inbox: { nextTurn: [], nextStep: [] },
+        followup,
+        steer,
+        inject,
+      } as unknown as Agent
+      ctx.agents.register(resumed)
+      return { agent: resumed, dispose: () => Promise.resolve() }
+    })
+    const remote = createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    const controller = new AbortController()
+    const prompt = remote.prompt({
+      requestId: 'cold-publication-cancellation' as SessionRequestId,
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'cancel before publication' }],
+    }, controller.signal)
+
+    await resumeStarted.promise
+    queueMicrotask(() => { controller.abort(new Error('caller cancelled before publication')) })
+    releaseResume.resolve(undefined)
+
+    await expect(prompt).resolves.toMatchObject({ ok: false, error: { code: 'gateway/cancelled' } })
+    expect(published).not.toHaveBeenCalled()
+    expect(followup).not.toHaveBeenCalled()
+    expect(steer).not.toHaveBeenCalled()
+    expect(inject).not.toHaveBeenCalled()
+    expect(ctx.agents.get(sessionId)).toBeUndefined()
+    expect(ctx.sessions.get(sessionId)).toBeUndefined()
     await ctx.fiber.dispose()
   })
 
