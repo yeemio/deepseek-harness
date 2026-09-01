@@ -279,6 +279,30 @@ describe('sendSession submission echo', () => {
     await b.runtime.dispose()
   })
 
+  it('keeps a settled omit-next veto closed against a captured late continuation', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      let lateNext: (() => Promise<void>) | undefined
+      b.runtime.ctx.on('conversation/prompt-submit', async (_payload, next) => {
+        lateNext = next
+      })
+
+      await expect(b.root.sendSession(session, 'closed veto', [], 'queue'))
+        .resolves.toEqual({ kind: 'error' })
+      expect(b.prompt).not.toHaveBeenCalled()
+      expect(b.abandon).toHaveBeenCalledOnce()
+      if (lateNext === undefined) throw new Error('submission continuation was not captured')
+
+      await expect(Promise.resolve().then(() => lateNext!())).rejects.toThrow()
+      expect(b.prompt).not.toHaveBeenCalled()
+      expect(b.abandon).toHaveBeenCalledOnce()
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
+
   it('calls the prompt Remote once when a submission listener calls next twice', async () => {
     const b = await echoBench()
     try {
@@ -291,6 +315,26 @@ describe('sendSession submission echo', () => {
       await expect(b.root.sendSession(session, 'single delivery', [], 'queue'))
         .resolves.toEqual({ kind: 'success' })
       expect(b.prompt).toHaveBeenCalledOnce()
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
+
+  it('does not let an outer repeated next bypass an inner omit-next veto', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      b.runtime.ctx.on('conversation/prompt-submit', async (_payload, next) => {
+        await next()
+        await next()
+      })
+      b.runtime.ctx.on('conversation/prompt-submit', async () => {})
+
+      await expect(b.root.sendSession(session, 'stacked veto', [], 'queue'))
+        .resolves.toEqual({ kind: 'error' })
+      expect(b.prompt).not.toHaveBeenCalled()
+      expect(b.abandon).toHaveBeenCalledOnce()
     } finally {
       b.restore()
     }
@@ -343,6 +387,25 @@ describe('sendSession submission echo', () => {
       await b.runtime.dispose()
     },
   )
+
+  it('returns the committed prompt outcome when a listener throws after next', async () => {
+    const b = await echoBench()
+    try {
+      const session = b.runtime.sessions.binding('s1')!.session
+      b.runtime.ctx.on('conversation/prompt-submit', async (_payload, next) => {
+        await next()
+        throw new Error('post-delivery listener failure')
+      })
+
+      await expect(b.root.sendSession(session, 'already delivered', [], 'queue'))
+        .resolves.toEqual({ kind: 'success' })
+      expect(b.prompt).toHaveBeenCalledOnce()
+      expect(b.abandon).not.toHaveBeenCalled()
+    } finally {
+      b.restore()
+    }
+    await b.runtime.dispose()
+  })
   it('hands the preview URL to the image cache on observed retirement instead of revoking it', async () => {
     const b = await echoBench()
     try {

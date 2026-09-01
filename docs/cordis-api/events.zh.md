@@ -124,6 +124,34 @@ waterfall<K extends keyof Events>(thisArg: NoInfer<ThisType<Events[K]>>, name: K
 
 [源码](../../vendor/cordis/src/events.ts#L86)
 
+### ctx.waterfallSealed(name, ...args)
+
+```ts cordis-catalog
+/**
+ * Dispatch a waterfall whose continuations are single-use and settlement-bound.
+ *
+ * Each listener receives its own idempotent `next()`. A retained continuation
+ * cannot advance the chain after its listener or the outer dispatch settles.
+ *
+ * @param name — the event name.
+ * @param args — listener arguments; the final one is the innermost `next`.
+ * @returns the outermost listener's return value.
+ */
+waterfallSealed<K extends keyof Events>(name: K, ...args: Parameters<Events[K]>): ReturnType<Events[K]>
+waterfallSealed<K extends keyof Events>(thisArg: NoInfer<ThisType<Events[K]>>, name: K, ...args: Parameters<Events[K]>): ReturnType<Events[K]>
+```
+
+分发一个续接执行只能使用一次、并受结算边界约束的 waterfall。
+
+每个监听器都会收到各自幂等的 `next()`。保留下来的续接执行无法在该监听器或最外层分发结算后继续推进调用链。
+
+- `name`：事件名称。
+- `args`：监听器参数；最后一个参数是最内层的 `next`。
+
+**返回值**：最外层监听器的返回值。
+
+[源码](../../vendor/cordis/src/events.ts#L99)
+
 ### ctx.on(name, listener, options?)
 
 ```ts cordis-catalog
@@ -146,7 +174,7 @@ on<K extends keyof Events>(name: K, listener: Events[K], options?: boolean | Eve
 
 **返回值**：一个用于移除监听器的资源释放函数；如果调用该函数时监听器仍处于注册状态，则返回 `true`。
 
-[源码](../../vendor/cordis/src/events.ts#L97)
+[源码](../../vendor/cordis/src/events.ts#L110)
 
 ### ctx.once(name, listener, options?)
 
@@ -170,7 +198,7 @@ once<K extends keyof Events>(name: K, listener: Events[K], options?: boolean | E
 
 **返回值**：一个用于移除监听器的资源释放函数；如果调用该函数时监听器仍处于注册状态，则返回 `true`。
 
-[源码](../../vendor/cordis/src/events.ts#L106)
+[源码](../../vendor/cordis/src/events.ts#L119)
 
 ## EventOptions
 
@@ -186,7 +214,7 @@ interface EventOptions {
 }
 ```
 
-[源码](../../vendor/cordis/src/events.ts#L112)
+[源码](../../vendor/cordis/src/events.ts#L125)
 
 ## DispatchMode
 

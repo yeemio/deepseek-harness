@@ -122,6 +122,34 @@ Each listener wraps the rest of the chain: calling `next()` invokes the next lis
 
 [Source](../../vendor/cordis/src/events.ts#L86)
 
+### ctx.waterfallSealed(name, ...args)
+
+```ts cordis-catalog
+/**
+ * Dispatch a waterfall whose continuations are single-use and settlement-bound.
+ *
+ * Each listener receives its own idempotent `next()`. A retained continuation
+ * cannot advance the chain after its listener or the outer dispatch settles.
+ *
+ * @param name — the event name.
+ * @param args — listener arguments; the final one is the innermost `next`.
+ * @returns the outermost listener's return value.
+ */
+waterfallSealed<K extends keyof Events>(name: K, ...args: Parameters<Events[K]>): ReturnType<Events[K]>
+waterfallSealed<K extends keyof Events>(thisArg: NoInfer<ThisType<Events[K]>>, name: K, ...args: Parameters<Events[K]>): ReturnType<Events[K]>
+```
+
+Dispatch a waterfall whose continuations are single-use and settlement-bound.
+
+Each listener receives its own idempotent `next()`. A retained continuation cannot advance the chain after its listener or the outer dispatch settles.
+
+- `name` — the event name.
+- `args` — listener arguments; the final one is the innermost `next`.
+
+**Returns** the outermost listener's return value.
+
+[Source](../../vendor/cordis/src/events.ts#L99)
+
 ### ctx.on(name, listener, options?)
 
 ```ts cordis-catalog
@@ -144,7 +172,7 @@ Register an event listener owned by the current fiber.
 
 **Returns** a disposer removing the listener; `true` if it was still registered.
 
-[Source](../../vendor/cordis/src/events.ts#L97)
+[Source](../../vendor/cordis/src/events.ts#L110)
 
 ### ctx.once(name, listener, options?)
 
@@ -168,7 +196,7 @@ Same as `on()`, but the listener disposes itself after its first call.
 
 **Returns** a disposer removing the listener; `true` if it was still registered.
 
-[Source](../../vendor/cordis/src/events.ts#L106)
+[Source](../../vendor/cordis/src/events.ts#L119)
 
 ## EventOptions
 
@@ -184,7 +212,7 @@ interface EventOptions {
 }
 ```
 
-[Source](../../vendor/cordis/src/events.ts#L112)
+[Source](../../vendor/cordis/src/events.ts#L125)
 
 ## DispatchMode
 

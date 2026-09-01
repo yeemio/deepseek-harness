@@ -310,7 +310,32 @@ describe('Web session model selection', () => {
     },
   )
 
-  it.each(['reject', 'abort', 'omit-next'] as const)(
+  it('returns the committed delivery when a listener throws after next', async () => {
+    const { ctx, agent, sessionId } = await harness()
+    const followup = vi.fn()
+    Object.assign(agent, { followup, steer: vi.fn(), inject: vi.fn() })
+    const remote = createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
+      await next()
+      throw new Error('post-delegation listener failure')
+    })
+
+    const result = await remote.prompt({
+      requestId: 'prompt-post-delegation-error' as SessionRequestId,
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'already delivered' }],
+    })
+
+    expect(result).toMatchObject({ ok: true, value: { accepted: true } })
+    expect(followup).toHaveBeenCalledOnce()
+    await ctx.fiber.dispose()
+  })
+
+  it.each(['reject', 'abort', 'omit-next', 'late-next'] as const)(
     '%s on a cold persisted Session occurs before Agent resume or publication',
     async (outcome) => {
       const ctx = new Context()
@@ -355,12 +380,14 @@ describe('Web session model selection', () => {
         cwd: '/tmp',
       })
       const controller = new AbortController()
+      let lateNext: (() => Promise<void>) | undefined
       ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
         if (outcome === 'reject') throw new Error('business admission refused')
         if (outcome === 'abort') {
           controller.abort(new Error('caller cancelled admission'))
           await next()
         }
+        if (outcome === 'late-next') lateNext = next
       })
 
       const result = await remote.prompt({
@@ -380,11 +407,89 @@ describe('Web session model selection', () => {
       expect(activatedAgent).toBeUndefined()
       expect(ctx.agents.get(sessionId)).toBeUndefined()
       expect(ctx.sessions.get(sessionId)).toBeUndefined()
+      if (outcome === 'late-next') {
+        if (lateNext === undefined) throw new Error('Host continuation was not captured')
+        await expect(Promise.resolve().then(() => lateNext!())).rejects.toThrow()
+        expect(resume).not.toHaveBeenCalled()
+        expect(published).not.toHaveBeenCalled()
+        expect(ctx.agents.get(sessionId)).toBeUndefined()
+        expect(ctx.sessions.get(sessionId)).toBeUndefined()
+      }
       await ctx.fiber.dispose()
     },
   )
 
-  it('activates and delivers once when a cold Session listener calls next twice', async () => {
+  it.each(['direct', 'nested-veto'] as const)(
+    '%s repeated next preserves one cold Session delivery or the nested veto',
+    async (path) => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SystemPrompt, { persona: '' })
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(AgentRegistry)
+      ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [
+        { provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek Chat' },
+      ]))
+      const sessionId = SessionId('cold-prompt-double-next')
+      const header: SessionHeader = {
+        version: 0,
+        id: sessionId,
+        createdAt: 1,
+        cwd: '/persisted/project',
+      }
+      ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
+        inspect: () => Promise.resolve({ meta: header, events: [] }),
+      }) as never)
+      let followup: ReturnType<typeof vi.fn> | undefined
+      const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async () => {
+        const session = ctx.sessions.create(sessionId, { meta: header })
+        followup = vi.fn()
+        const agent = {
+          id: sessionId,
+          session,
+          status: 'idle',
+          ctx,
+          inbox: { nextTurn: [], nextStep: [] },
+          followup,
+          steer: vi.fn(),
+          inject: vi.fn(),
+        } as unknown as Agent
+        ctx.agents.register(agent)
+        return { agent, dispose: () => Promise.resolve() }
+      })
+      const remote = createSessionTestRemote(ctx, {
+        defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+        cwd: '/tmp',
+      })
+      ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
+        await next()
+        await next()
+      })
+      if (path === 'nested-veto') {
+        ctx.on('session/prompt-pre-delegate', async () => {})
+      }
+
+      const result = await remote.prompt({
+        requestId: 'cold-double-next' as SessionRequestId,
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: 'deliver once' }],
+      })
+
+      if (path === 'direct') {
+        expect(result).toMatchObject({ ok: true, value: { accepted: true } })
+        expect(resume).toHaveBeenCalledOnce()
+        expect(followup).toHaveBeenCalledOnce()
+      } else {
+        expect(result).toMatchObject({ ok: false, error: { code: 'session/agent-busy' } })
+        expect(resume).not.toHaveBeenCalled()
+        expect(followup).toBeUndefined()
+      }
+      await ctx.fiber.dispose()
+    },
+  )
+
+  it('isolates concurrent cold text prompt cancellation while sharing one resume', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     await ctx.plugin(SystemPrompt, { persona: '' })
@@ -393,7 +498,7 @@ describe('Web session model selection', () => {
     ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [
       { provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek Chat' },
     ]))
-    const sessionId = SessionId('cold-prompt-double-next')
+    const sessionId = SessionId('cold-prompt-independent-cancellation')
     const header: SessionHeader = {
       version: 0,
       id: sessionId,
@@ -403,8 +508,23 @@ describe('Web session model selection', () => {
     ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
       inspect: () => Promise.resolve({ meta: header, events: [] }),
     }) as never)
+    const resumeStarted = Promise.withResolvers<AbortSignal>()
+    const releaseResume = Promise.withResolvers<undefined>()
     let followup: ReturnType<typeof vi.fn> | undefined
-    const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async () => {
+    const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async (options) => {
+      const resumeSignal = options.signal
+      if (resumeSignal === undefined) throw new Error('cold prompt resume signal missing')
+      resumeStarted.resolve(resumeSignal)
+      await Promise.race([
+        releaseResume.promise,
+        new Promise<never>((_resolve, reject) => {
+          resumeSignal.addEventListener('abort', () => {
+            const reason: unknown = resumeSignal.reason
+            reject(reason instanceof Error ? reason : new Error(String(reason)))
+          }, { once: true })
+        }),
+      ])
+      resumeSignal.throwIfAborted()
       const session = ctx.sessions.create(sessionId, { meta: header })
       followup = vi.fn()
       const agent = {
@@ -424,19 +544,39 @@ describe('Web session model selection', () => {
       defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
       cwd: '/tmp',
     })
+    const bothAdmitted = Promise.withResolvers<undefined>()
+    const releaseAdmission = Promise.withResolvers<undefined>()
+    let admitted = 0
     ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
-      await next()
+      admitted += 1
+      if (admitted === 2) bothAdmitted.resolve(undefined)
+      await releaseAdmission.promise
       await next()
     })
-
-    const result = await remote.prompt({
-      requestId: 'cold-double-next' as SessionRequestId,
+    const firstController = new AbortController()
+    const secondController = new AbortController()
+    const first = remote.prompt({
+      requestId: 'cold-concurrent-first' as SessionRequestId,
       sessionId,
       mode: 'queue',
-      content: [{ type: 'text', text: 'deliver once' }],
-    })
+      content: [{ type: 'text', text: 'first' }],
+    }, firstController.signal)
+    const second = remote.prompt({
+      requestId: 'cold-concurrent-second' as SessionRequestId,
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'second' }],
+    }, secondController.signal)
 
-    expect(result).toMatchObject({ ok: true, value: { accepted: true } })
+    await bothAdmitted.promise
+    releaseAdmission.resolve(undefined)
+    await resumeStarted.promise
+    await vi.waitFor(() => { expect(resume).toHaveBeenCalledOnce() })
+    firstController.abort(new Error('first caller cancelled'))
+    releaseResume.resolve(undefined)
+
+    await expect(first).resolves.toMatchObject({ ok: false, error: { code: 'gateway/cancelled' } })
+    await expect(second).resolves.toMatchObject({ ok: true, value: { accepted: true } })
     expect(resume).toHaveBeenCalledOnce()
     expect(followup).toHaveBeenCalledOnce()
     await ctx.fiber.dispose()

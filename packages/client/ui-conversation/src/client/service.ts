@@ -273,9 +273,11 @@ export class ConversationController extends Service implements IConversation {
     for (const part of content) Object.freeze(part)
     Object.freeze(content)
     const delivery = { result: undefined as ReturnType<SessionFace['prompt']> | undefined }
+    let admissionRejected = false
+    let admissionError: unknown
     try {
       admissionSignal.throwIfAborted()
-      await this.ctx.waterfall(
+      await this.ctx.waterfallSealed(
         'conversation/prompt-submit',
         Object.freeze({
           session,
@@ -285,7 +287,6 @@ export class ConversationController extends Service implements IConversation {
           signal: admissionSignal,
         }),
         async () => {
-          if (delivery.result !== undefined) return
           admissionSignal.throwIfAborted()
           delivery.result = session.prompt(content, mode, admissionSignal, submission.requestId)
           await delivery.result
@@ -293,13 +294,20 @@ export class ConversationController extends Service implements IConversation {
       )
       admissionSignal.throwIfAborted()
     } catch (error) {
+      admissionRejected = true
+      admissionError = error
+    }
+    if (delivery.result === undefined) {
+      submission.abandon()
+      if (admissionRejected) throw admissionError
+      return { kind: 'error' }
+    }
+    let result: Awaited<ReturnType<SessionFace['prompt']>>
+    try {
+      result = await delivery.result
+    } catch (error) {
       submission.abandon()
       throw error
-    }
-    const result = delivery.result === undefined ? undefined : await delivery.result
-    if (result === undefined) {
-      submission.abandon()
-      return { kind: 'error' }
     }
     if (!result.ok) return { kind: 'error' }
     if (retirement !== undefined && (await retirement).reason !== 'observed') return { kind: 'error' }

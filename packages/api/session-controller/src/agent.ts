@@ -69,6 +69,41 @@ type InstalledSelection = ModelSelectionRef & {
   consume(provider: string, model: string, reasoningEffort: string | undefined): boolean
 }
 
+interface ResumeFlight {
+  readonly controller: AbortController
+  readonly promise: Promise<Agent>
+  readonly waiters: Set<symbol>
+}
+
+function errorFrom(value: unknown): Error {
+  return value instanceof Error ? value : new Error(String(value), { cause: value })
+}
+
+function waitForResume(promise: Promise<Agent>, signal: AbortSignal | undefined): Promise<Agent> {
+  if (signal === undefined) return promise
+  return new Promise<Agent>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort)
+      reject(errorFrom(signal.reason))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    void promise.then(
+      (agent) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(agent)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(errorFrom(error))
+      },
+    )
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+  })
+}
+
 /**
  * Test whether generic Session routing must leave an identity to subagent routing.
  * @param ctx - Host context carrying the Agent ownership registry.
@@ -133,7 +168,7 @@ export async function inspectApiSession(
 
 /** Owns every operation that may create, resume, or configure a Web Agent. */
 export class ApiSessionAgentController {
-  private readonly resumes = new Map<SessionId, Promise<Agent>>()
+  private readonly resumes = new Map<SessionId, ResumeFlight>()
   private readonly creations = new Map<SessionId, Promise<Agent>>()
   private readonly selections = new WeakMap<Agent, InstalledSelection>()
   private readonly imageAdmissionChains = new Map<SessionId, Promise<void>>()
@@ -237,12 +272,23 @@ export class ApiSessionAgentController {
     }
 
     let resume = this.resumes.get(sessionId)
+    if (resume?.controller.signal.aborted) {
+      this.resumes.delete(sessionId)
+      resume = undefined
+    }
     if (resume === undefined) {
-      resume = this.resume(sessionId, observation, signal).finally(() => { this.resumes.delete(sessionId) })
+      const controller = new AbortController()
+      const waiters = new Set<symbol>()
+      const promise = this.resume(sessionId, observation, controller.signal).finally(() => {
+        if (this.resumes.get(sessionId)?.promise === promise) this.resumes.delete(sessionId)
+      })
+      resume = { controller, promise, waiters }
       this.resumes.set(sessionId, resume)
     }
+    const waiter = Symbol(sessionId)
+    resume.waiters.add(waiter)
     try {
-      return { agent: await resume }
+      return { agent: await waitForResume(resume.promise, signal) }
     } catch (error: unknown) {
       if (error instanceof ApiSessionNotFound) {
         return { error: new RemoteError('session/not-found', error.message, { sessionId }) }
@@ -262,6 +308,11 @@ export class ApiSessionAgentController {
           `resume failed for session "${sessionId}": ${String(error)}`,
           {},
         ),
+      }
+    } finally {
+      resume.waiters.delete(waiter)
+      if (resume.waiters.size === 0 && this.resumes.get(sessionId) === resume) {
+        resume.controller.abort(errorFrom(signal?.reason))
       }
     }
   }
@@ -481,13 +532,13 @@ export class ApiSessionAgentController {
 
   private async resume(
     sessionId: SessionId,
-    supplied?: SessionObservation,
-    signal?: AbortSignal,
+    supplied: SessionObservation | undefined,
+    signal: AbortSignal,
   ): Promise<Agent> {
     if (supplied !== undefined) return this.resumeObserved(sessionId, supplied, signal)
     try {
       using observation = await this.ctx.sessionQuery.observeSession(sessionId, {
-        ...(signal === undefined ? {} : { signal }),
+        signal,
       })
       return await this.resumeObserved(sessionId, observation, signal)
     } catch (error: unknown) {
@@ -502,7 +553,7 @@ export class ApiSessionAgentController {
   private async resumeObserved(
     sessionId: SessionId,
     observation: SessionObservation,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): Promise<Agent> {
     if (observation.header.id !== sessionId || observation.header.cwd === undefined) {
       throw new ApiSessionNotFound(`session "${sessionId}" not found`)
@@ -520,7 +571,7 @@ export class ApiSessionAgentController {
       resumeSessionId: sessionId,
       agentOptions: this.agentOptions(),
       setup: composition.setup,
-      ...(signal === undefined ? {} : { signal }),
+      signal,
     })).agent
   }
 

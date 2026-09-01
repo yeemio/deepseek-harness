@@ -7,7 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-presets'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
-import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
+import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -67,6 +67,21 @@ function unpublishedAgent(ctx: Context, meta: SessionHeader): Agent {
     status: 'idle',
     ctx,
   } as unknown as Agent
+}
+
+function preparedObservation(
+  meta: SessionHeader,
+  values: Record<string, unknown> = {},
+): SessionObservation {
+  return {
+    source: 'prepared',
+    header: meta,
+    events: [],
+    cursor: -1,
+    projections: { asOfSeq: -1, values },
+    retain: vi.fn(),
+    [Symbol.dispose]: vi.fn(),
+  } as unknown as SessionObservation
 }
 
 describe('ApiSession identity failures', () => {
@@ -155,6 +170,127 @@ describe('ApiSession Agent lookup and recovery', () => {
     await expect(agents.resolveObservedAgent(invalid)).resolves.toMatchObject({
       error: { code: 'session/not-found' },
     })
+  })
+
+  it.each([
+    ['mismatched', SessionId('observed-requested'), header('observed-other')],
+    ['cwd-less', SessionId('observed-cwd-less'), header('observed-cwd-less', null)],
+  ] as const)('rejects and releases a %s retained observation', async (_label, sessionId, meta) => {
+    const { ctx, agents } = await harness()
+    const observed = preparedObservation(meta)
+    vi.spyOn(ctx.sessionQuery, 'observeSession').mockResolvedValue(observed)
+
+    await expect(agents.observeAgent(sessionId, new AbortController().signal)).resolves.toMatchObject({
+      error: { code: 'session/not-found' },
+    })
+    expect(observed[Symbol.dispose]).toHaveBeenCalledOnce()
+  })
+
+  it('maps observation lookup and projection failures while releasing acquired observations', async () => {
+    const missing = await harness()
+    const missingId = SessionId('observed-missing')
+    vi.spyOn(missing.ctx.sessionQuery, 'observeSession').mockRejectedValue(
+      new SessionQueryError('missing', 'SESSION_QUERY_SESSION_NOT_FOUND'),
+    )
+    await expect(missing.agents.observeAgent(missingId, new AbortController().signal))
+      .resolves.toMatchObject({ error: { code: 'session/not-found' } })
+
+    const invalid = await harness()
+    const invalidMeta = header('observed-invalid-projection')
+    const observed = {
+      ...preparedObservation(invalidMeta),
+      projections: undefined,
+    } as unknown as SessionObservation
+    vi.spyOn(invalid.ctx.sessionQuery, 'observeSession').mockResolvedValue(observed)
+    await expect(invalid.agents.observeAgent(invalidMeta.id, new AbortController().signal))
+      .resolves.toMatchObject({ error: { code: 'gateway/internal' } })
+    expect(observed[Symbol.dispose]).toHaveBeenCalledOnce()
+  })
+
+  it('replaces an aborted resume flight without letting its late cleanup remove the successor', async () => {
+    const { ctx, agents } = await harness()
+    const meta = header('replace-aborted-resume')
+    const observed = preparedObservation(meta)
+    const resumed = unpublishedAgent(ctx, meta)
+    const firstGate = Promise.withResolvers<undefined>()
+    const secondGate = Promise.withResolvers<undefined>()
+    const resumeSignals: AbortSignal[] = []
+    const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async (options) => {
+      if (options.signal === undefined) throw new Error('resume signal missing')
+      resumeSignals.push(options.signal)
+      await (resumeSignals.length === 1 ? firstGate.promise : secondGate.promise)
+      return { agent: resumed, dispose: () => Promise.resolve() }
+    })
+    const cancelled = new AbortController()
+    const first = agents.resolveObservedAgent(observed, cancelled.signal)
+    await vi.waitFor(() => { expect(resume).toHaveBeenCalledOnce() })
+    cancelled.abort('caller cancelled active wait')
+
+    await expect(first).resolves.toMatchObject({
+      error: { code: 'gateway/internal' },
+    })
+    expect(resumeSignals[0]?.aborted).toBe(true)
+
+    const successor = agents.resolveObservedAgent(observed)
+    await vi.waitFor(() => { expect(resume).toHaveBeenCalledTimes(2) })
+    firstGate.resolve(undefined)
+    await Promise.resolve()
+    await Promise.resolve()
+    secondGate.resolve(undefined)
+
+    await expect(successor).resolves.toEqual({ agent: resumed })
+  })
+
+  it('handles a shared resume rejection after an already-cancelled waiter exits', async () => {
+    const { ctx, agents } = await harness()
+    const meta = header('pre-aborted-resume')
+    const observed = preparedObservation(meta)
+    const unhandled: unknown[] = []
+    const recordUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', recordUnhandled)
+    const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async (options) => {
+      if (options.signal === undefined) throw new Error('resume signal missing')
+      options.signal.throwIfAborted()
+      throw new Error('resume unexpectedly remained active')
+    })
+    const cancelled = new AbortController()
+    cancelled.abort('caller already cancelled')
+
+    try {
+      await expect(agents.resolveObservedAgent(observed, cancelled.signal)).resolves.toMatchObject({
+        error: { code: 'gateway/internal' },
+      })
+      await vi.waitFor(() => { expect(resume).toHaveBeenCalledOnce() })
+      await new Promise<undefined>((resolve) => { setTimeout(() => { resolve(undefined) }, 0) })
+      expect(unhandled).toEqual([])
+    } finally {
+      process.removeListener('unhandledRejection', recordUnhandled)
+    }
+  })
+
+  it('keeps a newer image admission chain when the older operation settles first', async () => {
+    const { agents } = await harness()
+    const sessionId = SessionId('image-chain-cleanup-race')
+    const firstGate = Promise.withResolvers<undefined>()
+    const secondGate = Promise.withResolvers<undefined>()
+    const order: string[] = []
+    const first = agents.serializeColdImageAdmission(sessionId, async () => {
+      order.push('first-start')
+      await firstGate.promise
+      order.push('first-end')
+    })
+    const second = agents.serializeColdImageAdmission(sessionId, async () => {
+      order.push('second-start')
+      await secondGate.promise
+      order.push('second-end')
+    })
+
+    await vi.waitFor(() => { expect(order).toEqual(['first-start']) })
+    firstGate.resolve(undefined)
+    await vi.waitFor(() => { expect(order).toEqual(['first-start', 'first-end', 'second-start']) })
+    secondGate.resolve(undefined)
+    await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined])
+    expect(order).toEqual(['first-start', 'first-end', 'second-start', 'second-end'])
   })
 
   it('projects live Agent contexts and maps missing cold identities through Typert lookup failures', async () => {
@@ -250,6 +386,26 @@ describe('ApiSession model selection', () => {
     vi.spyOn(ctx.sessionProjections, 'stateOf').mockReturnValue(undefined)
 
     expect(() => agents.selectionFor(live)).toThrow('required modelSelection projection')
+
+    const observed = preparedObservation(header('missing-observed-model-projection'))
+    expect(() => agents.selectionForObservation(observed))
+      .toThrow('required modelSelection projection')
+  })
+
+  it('reads the next model selection from a retained observation', async () => {
+    const { agents } = await harness()
+    const observed = preparedObservation(header('observed-model-selection'), {
+      modelSelection: {
+        lastUsed: null,
+        next: { provider: 'selected-provider', model: 'selected-model', reasoningEffort: 'high' },
+      },
+    })
+
+    expect(agents.selectionForObservation(observed)).toEqual({
+      provider: 'selected-provider',
+      model: 'selected-model',
+      reasoningEffort: 'high',
+    })
   })
 
   it('reads a reasoning-free request and consumes only the exact pending selection', async () => {
