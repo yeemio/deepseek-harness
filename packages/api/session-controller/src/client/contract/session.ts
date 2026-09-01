@@ -28,7 +28,7 @@ export type PendingSubmissionRetirement =
 /** Input registering one local submission echo ahead of its prompt call. */
 export interface BeginSubmissionInput {
   /** Delivery mode used with the upcoming prompt. */
-  readonly mode: 'queue' | 'steer'
+  readonly mode: 'queue' | 'steer' | 'inject'
   /** Prompt text exactly as the upcoming prompt will send it. */
   readonly text: string
   /** Ordered image previews matching the upcoming prompt's image parts. */
@@ -75,14 +75,14 @@ export interface ISession {
   /**
    * Send a prompt into the session.
    * @param content - text plus browser-owned temporary image uploads.
-   * @param mode - 'queue' appends a turn; 'steer' interrupts the running one.
+   * @param mode - 'queue' appends a turn, 'steer' interrupts it, and 'inject' waits for the next waking input.
    * @param signal - optional caller cancellation for the complete admission round-trip.
    * @param requestId - identity from {@link beginSubmission}; a failed identified prompt retires its echo.
    * @returns acceptance, or the business error (also mirrored into snapshot.promptError).
    */
   prompt(
     content: PromptContentPart[],
-    mode: 'queue' | 'steer',
+    mode: 'queue' | 'steer' | 'inject',
     signal?: AbortSignal,
     requestId?: SessionRequestId,
   ): Promise<RemoteResult<{ accepted: true }>>

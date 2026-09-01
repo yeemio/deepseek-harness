@@ -247,6 +247,7 @@ describe('DetailsPanel web Output section', () => {
           removeImage: () => {},
           pruneImages: () => {},
           submit: () => {},
+          inject: () => {},
         }}
         useProjection={(() => undefined)}
         useStore={bindSnapshotSelector(chat)}

@@ -302,15 +302,24 @@ export interface SessionForkValue {
 export interface SessionPromptRequest {
   /** Client-minted identity persisted on the exact accepted user message. */
   readonly requestId: SessionRequestId
+  /** Existing Session addressed by this prompt. */
   readonly sessionId: SessionId
-  readonly mode: 'queue' | 'steer'
+  /** Exact Agent delivery operation selected by the caller. */
+  readonly mode: 'queue' | 'steer' | 'inject'
+  /** Ordered prompt parts admitted as one user message. */
   readonly content: readonly PromptContentPart[]
+  /** Optional IANA time zone projected into request context. */
   readonly clientTimeZone?: string
 }
 
 /** Receipt after one prompt enters the target Agent inbox. */
 export interface SessionPromptValue {
+  /** Literal acceptance discriminator. */
   readonly accepted: true
+  /** Request identity persisted on the accepted message. */
+  readonly requestId: SessionRequestId
+  /** Identity of the exact message accepted by the Agent. */
+  readonly messageId: MessageId
 }
 
 /** Durable image read request. */

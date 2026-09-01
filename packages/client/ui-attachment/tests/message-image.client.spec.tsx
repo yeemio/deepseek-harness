@@ -276,6 +276,7 @@ describe('ImageGallery', () => {
         removeImage: vi.fn(),
         pruneImages: vi.fn(),
         submit: vi.fn(),
+        inject: vi.fn(),
       },
       images: [{ attachment }],
       loadImage,

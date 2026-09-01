@@ -157,6 +157,7 @@ describe('render branch tails', () => {
           removeImage: () => {},
           pruneImages: () => {},
           submit: () => {},
+          inject: () => {},
         }}
         useStore={bindSnapshotSelector(chat)}
         actions={chat.actions}
@@ -219,6 +220,7 @@ describe('render branch tails', () => {
           removeImage: () => {},
           pruneImages: () => {},
           submit: () => {},
+          inject: () => {},
         }}
         useStore={bindSnapshotSelector(chat)}
         actions={chat.actions}

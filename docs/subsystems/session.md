@@ -690,10 +690,10 @@ inspect( sessionId: SessionId, signal?: AbortSignal, ): Promise<{ meta: SessionH
 @Remote('fork') fork(request: SessionForkRequest): Promise<SessionForkValue>
 
 /**
- * Admit one prompt after explicitly resuming its Session.
+ * Admit one prompt before any cold Session resume, then deliver its exact message.
  * @param request - Session identity, prompt content, source metadata, and delivery mode.
- * @param signal - caller cancellation before prompt admission begins.
- * @returns acknowledgement that the Agent accepted the prompt.
+ * @param signal - caller cancellation spanning asynchronous prompt admission.
+ * @returns exact identities accepted into the Agent inbox.
  */
 @Remote('prompt') prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>
 
@@ -1080,4 +1080,21 @@ Awaited parallel durability checkpoint: every listener runs and the caller await
 Types: [Scoped](scope.md)
 
 Source: [`packages/core/session/src/index.ts`](../../packages/core/session/src/index.ts)
+
+<a id="sessionprompt-pre-delegate--waterfall"></a>
+
+#### `session/prompt-pre-delegate` — waterfall
+
+Await policy after exact message creation and before cold Agent activation or inbox delegation.
+
+```ts cordis-catalog
+/**
+ * Await policy after exact message creation and before cold Agent activation or inbox delegation.
+ * @param payload - target Session metadata, complete request, exact frozen message, and admission signal.
+ * @mode waterfall
+ */
+'session/prompt-pre-delegate'( payload: SessionPromptPreDelegate, next: () => Promise<void>, ): Promise<void>
+```
+
+Source: [`packages/api/session-controller/src/index.ts`](../../packages/api/session-controller/src/index.ts)
 <!-- END GENERATED cordis-surface -->

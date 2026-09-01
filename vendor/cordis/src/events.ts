@@ -87,6 +87,19 @@ declare module './context.ts' {
     /** Same as above, with an explicit `this` for listeners (also used for filtering). */
     waterfall<K extends keyof Events>(thisArg: NoInfer<ThisType<Events[K]>>, name: K, ...args: Parameters<Events[K]>): ReturnType<Events[K]>
     /**
+     * Dispatch a waterfall whose continuations are single-use and settlement-bound.
+     *
+     * Each listener receives its own idempotent `next()`. A retained continuation
+     * cannot advance the chain after its listener or the outer dispatch settles.
+     *
+     * @param name — the event name.
+     * @param args — listener arguments; the final one is the innermost `next`.
+     * @returns the outermost listener's return value.
+     */
+    waterfallSealed<K extends keyof Events>(name: K, ...args: Parameters<Events[K]>): ReturnType<Events[K]>
+    /** Same as above, with an explicit `this` for listeners (also used for filtering). */
+    waterfallSealed<K extends keyof Events>(thisArg: NoInfer<ThisType<Events[K]>>, name: K, ...args: Parameters<Events[K]>): ReturnType<Events[K]>
+    /**
      * Register an event listener owned by the current fiber.
      *
      * @param name — the event name to listen for.
@@ -240,6 +253,104 @@ export class EventsService {
     }
     args.push(next)
     return next()
+  }
+
+  /**
+   * Compose listeners with continuations that cannot outlive their dispatch frame.
+   *
+   * Unlike {@link waterfall}, each listener receives an idempotent `next()`.
+   * The continuation closes when that listener settles, and all continuations
+   * close when the outer dispatch settles. This is intended for admission
+   * boundaries where an omitted `next()` is an irreversible veto.
+   *
+   * @param args — optional `this`, the event name, listener arguments, then `next`.
+   * @returns the outermost listener's return value.
+   */
+  waterfallSealed(...args: any[]) {
+    const cbs = this.dispatch('waterfall', args)
+    const inner = args.pop()
+    let closed = false
+    const invoke = (index: number): any => {
+      if (index >= cbs.length) return inner(...args)
+      const cb = cbs[index]
+      let called = false
+      let failed = false
+      let settled = false
+      let result: any
+      let failure: unknown
+      let invokingListener = true
+      const invokeNext = () => {
+        if (closed || settled) throw new Error('sealed waterfall continuation called after listener settled')
+        try {
+          result = invoke(index + 1)
+          return result
+        } catch (error: unknown) {
+          failed = true
+          failure = error
+          throw error
+        }
+      }
+      const next = () => {
+        if (closed || settled) throw new Error('sealed waterfall continuation called after listener settled')
+        if (called) {
+          if (failed) throw failure
+          return result
+        }
+        called = true
+        if (invokingListener) return invokeNext()
+        // Defer continuations called from an async frame so the listener's
+        // already-queued settlement reaction can close a returned veto first.
+        return result = Promise.resolve().then(invokeNext)
+      }
+      let listenerResult: any
+      try {
+        listenerResult = cb(...args, next)
+      } catch (error: unknown) {
+        settled = true
+        throw error
+      } finally {
+        invokingListener = false
+      }
+      if (listenerResult !== null
+        && (typeof listenerResult === 'object' || typeof listenerResult === 'function')
+        && typeof listenerResult.then === 'function') {
+        return Promise.resolve(listenerResult).then(
+          (value) => {
+            settled = true
+            return value
+          },
+          (error: unknown) => {
+            settled = true
+            throw error
+          },
+        )
+      }
+      settled = true
+      return listenerResult
+    }
+    let result: any
+    try {
+      result = invoke(0)
+    } catch (error: unknown) {
+      closed = true
+      throw error
+    }
+    if (result !== null
+      && (typeof result === 'object' || typeof result === 'function')
+      && typeof result.then === 'function') {
+      return Promise.resolve(result).then(
+        (value) => {
+          closed = true
+          return value
+        },
+        (error: unknown) => {
+          closed = true
+          throw error
+        },
+      )
+    }
+    closed = true
+    return result
   }
 
   /**
