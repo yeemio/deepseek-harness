@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/process/2026-09-01-owlcoda-downstream-upstream-sync.md
-2026-09-01-owlcoda-downstream-upstream-sync.md: 5ddfea8ced1095cbb41b04a4c0d1c0b962572375
-2026-09-01-owlcoda-downstream-upstream-sync.zh.md: 5758f17e2312075316299db0c1fa62d60b512a02
+2026-09-01-owlcoda-downstream-upstream-sync.md: b8e6793c47417b6e8935852e829204cca347a8dd
+2026-09-01-owlcoda-downstream-upstream-sync.zh.md: f84fa43254f18503edf0c09fc5c20ad86a5ec3b0

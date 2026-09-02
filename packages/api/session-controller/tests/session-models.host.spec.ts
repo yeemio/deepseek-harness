@@ -16,7 +16,7 @@ import type {
   LlmModelReasoningInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk,
   UserMessage,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionPromptRequest, SessionRequestId } from '../src/types.ts'
 import { ApiSessionAgentController } from '../src/agent.ts'
@@ -282,7 +282,7 @@ describe('Web session model selection', () => {
         cwd: '/tmp',
       })
       const controller = new AbortController()
-      const eventCount = agent.session.events.length
+      const eventCount = agent.session.seq
       ctx.on('session/prompt-pre-delegate', async (_payload, next) => {
         if (outcome === 'reject') throw new Error('business admission refused')
         controller.abort(new Error('caller cancelled admission'))
@@ -305,7 +305,7 @@ describe('Web session model selection', () => {
       expect(inject).not.toHaveBeenCalled()
       expect(agent.inbox.nextTurn).toEqual([])
       expect(agent.inbox.nextStep).toEqual([])
-      expect(agent.session.events).toHaveLength(eventCount)
+      expect(agent.session.seq).toBe(eventCount)
       await ctx.fiber.dispose()
     },
   )
@@ -352,9 +352,14 @@ describe('Web session model selection', () => {
         id: sessionId,
         createdAt: 1,
         cwd: '/persisted/project',
+        isSeeded: false,
       }
       ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
-        inspect: () => Promise.resolve({ meta: header, events: [] }),
+        inspect: () => Promise.resolve({
+          meta: header,
+          inheritedEventCount: SessionLogOffset(0),
+          events: [],
+        }),
       }) as never)
       const create = vi.spyOn(ctx.agents, 'create')
       let activatedAgent: Agent | undefined
@@ -452,9 +457,14 @@ describe('Web session model selection', () => {
         id: sessionId,
         createdAt: 1,
         cwd: '/persisted/project',
+        isSeeded: false,
       }
       ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
-        inspect: () => Promise.resolve({ meta: header, events: [] }),
+        inspect: () => Promise.resolve({
+          meta: header,
+          inheritedEventCount: SessionLogOffset(0),
+          events: [],
+        }),
       }) as never)
       let followup: ReturnType<typeof vi.fn> | undefined
       const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async () => {
@@ -520,9 +530,14 @@ describe('Web session model selection', () => {
       id: sessionId,
       createdAt: 1,
       cwd: '/persisted/project',
+      isSeeded: false,
     }
     ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
-      inspect: () => Promise.resolve({ meta: header, events: [] }),
+      inspect: () => Promise.resolve({
+        meta: header,
+        inheritedEventCount: SessionLogOffset(0),
+        events: [],
+      }),
     }) as never)
     const resumeStarted = Promise.withResolvers<AbortSignal>()
     const releaseResume = Promise.withResolvers<undefined>()
@@ -613,9 +628,14 @@ describe('Web session model selection', () => {
       id: sessionId,
       createdAt: 1,
       cwd: '/persisted/project',
+      isSeeded: false,
     }
     ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
-      inspect: () => Promise.resolve({ meta: header, events: [] }),
+      inspect: () => Promise.resolve({
+        meta: header,
+        inheritedEventCount: SessionLogOffset(0),
+        events: [],
+      }),
     }) as never)
     const resumeStarted = Promise.withResolvers<AbortSignal>()
     const releaseResume = Promise.withResolvers<undefined>()

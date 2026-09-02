@@ -121,7 +121,10 @@ def pep440_version(version: str) -> str:
     stable, separator, prerelease = version.partition("-")
     if not separator:
         return stable
-    match = re.fullmatch(r"(a|b|c|rc|alpha|beta|pre|preview)\.?(\d+)", prerelease)
+    match = re.fullmatch(
+        r"(a|b|c|rc|alpha|beta|pre|preview)\.?(\d+)(?:\.owlcoda\.(\d+))?",
+        prerelease,
+    )
     if match is None:
         raise ValueError(
             f"prerelease segment {prerelease!r} has no PEP 440 spelling; use rc.N, alpha.N, or beta.N"
@@ -129,7 +132,8 @@ def pep440_version(version: str) -> str:
     identifier = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc"}.get(
         match.group(1), match.group(1)
     )
-    return f"{stable}{identifier}{match.group(2)}"
+    downstream = "" if match.group(3) is None else f"+owlcoda.{match.group(3)}"
+    return f"{stable}{identifier}{match.group(2)}{downstream}"
 
 
 def validate_release_tag(tag: str | None, version: str) -> None:

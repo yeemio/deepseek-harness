@@ -32,7 +32,7 @@ OwlCoda DSH 源码线是 `deepseek-ai/deepseek-harness` 的仅合并前进下游
 
 ## 发布身份与恢复
 
-下游源码版本由官方版本加 `owlcoda` 修订号构成。一个 OwlCoda 产品候选使用的所有 DSH 包都来自同一个精确下游 commit 和同一个统一包族版本；官方包与下游包不会组合进同一个候选。
+下游源码版本由官方版本加 `owlcoda` 修订号构成。Alpha 4 修订号 2 的仓库版本是 `0.1.2-alpha.4.owlcoda.2`，Python 发布制品使用其 PEP 440 拼写 `0.1.2a4+owlcoda.2`。一个 OwlCoda 产品候选使用的所有 DSH 包都来自同一个精确下游 commit 和同一个统一包族版本；官方包与下游包不会组合进同一个候选。
 
 `pnpm run release:owlcoda:verify` 首先要求根 package 带有清单声明的下游源码版本，再把下游源码图检查与仓库现有的 DSH 发布包族版本、发布顺序检查组合起来。它仅是预检：不会授予发布权限，不会创建标签、发布包、部署产品或激活运行时。
 
