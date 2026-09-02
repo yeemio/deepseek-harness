@@ -52,9 +52,15 @@ def test_pep440_version_spells_a_prerelease_the_python_way() -> None:
     assert build_python_release.pep440_version("1.2.3-rc.1") == "1.2.3rc1"
     assert build_python_release.pep440_version("1.2.3-alpha.2") == "1.2.3a2"
     assert build_python_release.pep440_version("1.2.3-beta.10") == "1.2.3b10"
+    assert (
+        build_python_release.pep440_version("0.1.2-alpha.4.owlcoda.2")
+        == "0.1.2a4+owlcoda.2"
+    )
 
     with pytest.raises(ValueError, match="no PEP 440 spelling"):
         build_python_release.pep440_version("1.2.3-nightly")
+    with pytest.raises(ValueError, match="no PEP 440 spelling"):
+        build_python_release.pep440_version("1.2.3-alpha.2.owlcoda")
 
 
 def test_macos_wheel_tag_does_not_claim_unsupported_node_platforms() -> None:

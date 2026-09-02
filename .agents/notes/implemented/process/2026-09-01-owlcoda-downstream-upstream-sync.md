@@ -32,7 +32,7 @@ If official DSH implements an equivalent public seam, the local delta is removed
 
 ## Release identity and recovery
 
-The downstream source version is the official version plus an `owlcoda` revision. Every DSH package used by one OwlCoda product candidate comes from one exact downstream commit and one uniform family version; an official package and a downstream package are not combined into one candidate.
+The downstream source version is the official version plus an `owlcoda` revision. The Alpha 4 revision 2 repository version is `0.1.2-alpha.4.owlcoda.2`, and Python release artifacts use its PEP 440 spelling `0.1.2a4+owlcoda.2`. Every DSH package used by one OwlCoda product candidate comes from one exact downstream commit and one uniform family version; an official package and a downstream package are not combined into one candidate.
 
 `pnpm run release:owlcoda:verify` first requires the root package to carry the manifest's downstream source version, then composes the downstream graph check with the repository's existing DSH release-family version and publish-order checks. It is a preflight only: it does not grant publication authority, create a tag, publish a package, deploy a product, or activate a runtime.
 

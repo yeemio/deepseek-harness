@@ -11,7 +11,7 @@
     "repository": "yeemio/deepseek-harness",
     "remote": "fork",
     "requiredPatchCommit": "261756b3056eac991d161dca014e5d15ba0dc7e4",
-    "sourceRevision": 1
+    "sourceRevision": 2
   },
   "sync": {
     "strategy": "merge-forward",
