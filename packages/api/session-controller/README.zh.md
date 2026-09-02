@@ -74,3 +74,5 @@ Prompt admission 在首次异步操作前复制并深度冻结已验证的 reque
 无。
 
 </details>
+
+**运行时不变式：** 不发布伴生入口。每个分页与帧都会对照其指向的持久 Session 校验。
